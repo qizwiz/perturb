@@ -63,6 +63,13 @@ _OP_CLASSES = (
 _SWAPS_CACHE = {}
 
 
+@lru_cache(maxsize=None)
+def has_token(lang, text):
+    """Is `text` a token of this grammar at all?"""
+    lg = _get_language(lang)
+    return any(lg.node_kind_for_id(i) == text for i in range(lg.node_kind_count))
+
+
 def derive_swaps(lang):
     """Operator swaps DERIVED from tree-sitter's node kinds + the universal classes above. The
     operators PRESENT are read off the grammar; within a class each swaps to the next sibling."""

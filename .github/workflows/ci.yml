@@ -46,6 +46,12 @@ jobs:
         run: |
           new/bin/perturb --selftest
           new/bin/ts-thrash --selftest
+      - name: perturb a Ruby file
+        working-directory: ${{ runner.temp }}
+        run: |
+          cp "$GITHUB_WORKSPACE"/demos/ruby_guard/*.rb .
+          new/bin/perturb parser.rb --test 'ruby check.rb' --families code,reorder,shrink --n 99 | tee out.jsonl
+          grep '"event": "done"' out.jsonl | grep '"reorder"' | grep '"shrink"'
 
   regression:
     runs-on: ubuntu-latest

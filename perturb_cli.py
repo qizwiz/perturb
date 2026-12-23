@@ -46,6 +46,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -153,6 +154,152 @@ def fam_shrink(node, src, lang):
 
 STRUCT_FAMILIES = {"reorder": fam_reorder, "shrink": fam_shrink}
 
+# ---- STRUCTURAL, GRAMMAR-AGNOSTIC ---------------------------------------------------------------
+# The two functions above know their containers BY NAME, and the names are Python's (Lean shares
+# `module`). Ruby calls the same things `program`, `body_statement`, `then`, `block_body`; every
+# grammar has its own words, so a longer name list would only move the gap to the next language.
+# For every other language the PARSER is asked instead: write a container's child out twice -- if
+# the result still parses and the container simply gained one child, it holds a repeatable
+# sequence, i.e. statements. Comma lists need no question: the commas are in the tree.
+_NAMED_SHAPES = {"python", "lean"}
+_LIST_COMMUTES = _COMMUTES | {
+    "keyword_parameter", "keyed_element", "field_initializer", "shorthand_field_initializer",
+    "import_specifier", "export_specifier",
+}
+_LIST_CONTAINERS_COMMUTE = {"exceptions", "when", "use_list"}  # `rescue A, B`; `when 1, 2`; `use m::{a, b}`
+# arguments and parameters whose place is fixed by their KIND (`f(x, key: 1, &blk)`): they swap only
+# with their own kind, or the mutant does not build
+_FIXED_PLACE = re.compile(
+    r"pair$|keyword|named|hash_splat|block_argument|(optional|default|splat|rest|variadic|block)\w*_parameter"
+)
+# swapping two function DEFINITIONS changes nothing at run time -> equivalent mutant
+_DEFINITION = re.compile(r"(singleton_)?(function|method|constructor)(_definition|_declaration|_item)?$")
+# repeatable, but not statements: the pieces of a literal ...
+_LITERAL = re.compile(r"string|symbol|regex|char|template|text|heredoc|interpolation")
+# ... the markers attached to a declaration (`const`, `pub`, `@Override`, `#[test]`) or a stray `;`.
+# Ruby's `return nil if x` is an `if_modifier`: a statement, whatever the name says.
+_MARKER = re.compile(
+    r"^(?!(if|unless|while|until|rescue)_)\w*(modifier|qualifier|specifier|attribute|annotation|decorator)"
+    r"|empty_statement"
+)
+
+
+def _units(node):
+    """[child, end, slot, tokens-before] for each named non-comment child. `slot`: the child fills a
+    one-off role (a condition, a name), so it is not an item of a sequence. An extra that is NOT a
+    comment (a Ruby heredoc body) belongs to the statement before it and has to travel with it."""
+    fields = [node.field_name_for_child(i) for i in range(node.child_count)]
+    out, toks = [], []
+    for i, c in enumerate(node.children):
+        if c.is_extra:
+            if "comment" not in c.type and out:
+                out[-1][1] = c.end_byte
+        elif c.is_named:
+            out.append([c, c.end_byte, fields[i] is not None and fields.count(fields[i]) == 1, toks])
+            toks = []
+        else:
+            toks.append(c.type)
+    return out
+
+
+def _is_statement(unit):
+    return not unit[2] and not _MARKER.search(unit[0].type)
+
+
+def _holds_sequence(node, src, lang, was):
+    """Ask the grammar: does `node` still parse, with exactly one more child, when one of its
+    children is written out twice?"""
+    items = [u for u in _units(node) if _is_statement(u)]
+    for item in items[:1] + items[1:][-1:]:  # the last too: a file can open with a one-off (`<?php`)
+        start, end = item[0].start_byte, item[1]
+        indent = src[src.rfind(b"\n", 0, start) + 1 : start]
+        indent = indent if not indent.strip() else b""
+        for sep in (b"\n", b";\n"):
+            twice = src[:end] + sep + indent + src[start:end] + src[end:]
+            root = get_parser(lang).parse(twice).root_node
+            if root.has_error:
+                continue
+            n = root.descendant_for_byte_range(node.start_byte, node.start_byte)
+            while n is not None and n.start_byte == node.start_byte:
+                if n.type == node.type and len(_units(n)) == was + 1:
+                    return True
+                n = n.parent
+    return False
+
+
+def _sequence_types(root, src, lang):
+    """The node types that hold statements in this file, asked of the parser (a few tries per type,
+    since one instance can be an exception: a lone Rust tail expression cannot be repeated). Reads
+    the WHOLE file, so `--lines` never changes what counts as a container."""
+    found, tries = set(), {}
+    for node in _walk(root):
+        if node.type in found or not node.is_named or node.child_count == 0:
+            continue
+        if _LITERAL.search(node.type) or _MARKER.search(node.type) or node.children[0].type in ("(", "[", "|"):
+            continue  # `(` a Lisp form, `[` a literal, `|` Ruby block parameters: not a block
+        units = _units(node)
+        key = (node.type, units[0][0].type if units else None)
+        if not units or tries.get(key, 0) >= 3:
+            continue
+        tries[key] = tries.get(key, 0) + 1
+        if _holds_sequence(node, src, lang, len(units)):
+            found.add(node.type)
+    return found
+
+
+def fam_reorder_general(node, src, seqs):
+    units = _units(node)
+    for (a, a_end, a_slot, _), (b, b_end, b_slot, toks) in zip(units, units[1:]):
+        if a_slot or b_slot:
+            continue
+        if toks == [","]:
+            if node.type in _LIST_CONTAINERS_COMMUTE or (a.type in _LIST_COMMUTES and b.type in _LIST_COMMUTES):
+                continue
+            if a.type != b.type and (_FIXED_PLACE.search(a.type) or _FIXED_PLACE.search(b.type)):
+                continue
+        elif node.type in seqs and all(t in (";", "\n") for t in toks):
+            if _MARKER.search(a.type) or _MARKER.search(b.type):
+                continue
+            if _DEFINITION.match(a.type) and _DEFINITION.match(b.type):
+                continue
+        else:
+            continue
+        repl = src[b.start_byte:b_end] + src[a_end:b.start_byte] + src[a.start_byte:a_end]
+        if repl != src[a.start_byte:b_end]:  # f(x, x)
+            yield (a.start_byte, b_end, repl, "reorder:%s<->%s" % (a.type, b.type), 0)
+
+
+def fam_shrink_general(node, src, seqs):
+    if node.type not in seqs:
+        return
+    units = _units(node)
+    for i, u in enumerate(units):
+        if _is_statement(u):
+            end = units[i + 1][0].start_byte if i + 1 < len(units) else u[1]
+            yield (u[0].start_byte, end, b"", "shrink:del-%s" % u[0].type, u[0].descendant_count)
+
+
+def structural_general(root, src, lang, fams, lo, hi):
+    """reorder/shrink for any grammar. A mutant is kept only if it parses clean AND the tree changed
+    by just the intended edit -- a splice can parse and still mean something else (text of a
+    heredoc that lost its opener reads as method calls)."""
+    gens = [(f, g) for f, g in (("reorder", fam_reorder_general), ("shrink", fam_shrink_general)) if f in fams]
+    if not gens:
+        return
+    seqs = _sequence_types(root, src, lang)
+    for node in _walk(root):
+        for fam, gen in gens:
+            for start, end, repl, label, removed in gen(node, src, seqs):
+                line = src.count(b"\n", 0, start) + 1
+                if not lo <= line <= hi:
+                    continue
+                new = get_parser(lang).parse(src[:start] + repl + src[end:]).root_node
+                lost = root.descendant_count - removed - new.descendant_count
+                # an emptied container, its wrapper and a `;` may go with the last statement
+                if new.has_error or not 0 <= lost <= (3 if removed else 0):
+                    continue
+                yield (start, end, repl.decode("utf-8", "replace"), fam, "%s L%d %s" % (fam, line, label))
+
 
 # ---- family: CODE, GRAMMAR-AGNOSTIC ------------------------------------------------------------
 # For any language WITHOUT a ts-thrash table (Rust, C, JS, Java, ...): mutate operator GLYPHS.
@@ -199,6 +346,8 @@ def fam_code_universal(node, src, lang):
         if not (prev_named and next_named):
             continue
         for repl in SWAP_GLYPH[glyph]:
+            if not _TT.has_token(lang, repl):  # Ruby has `===` but no `!==`
+                continue
             yield (c.start_byte, c.end_byte, repl, "op:%s->%s" % (glyph, repl))
 
 
@@ -277,7 +426,9 @@ def candidates(src_bytes, tree, lang, families, lo, hi):
                 if r:
                     out.append((r[0], r[1], r[2], fam, "%s L%d %s" % (fam, ln, r[3])))
     structfams = [(f, STRUCT_FAMILIES[f]) for f in families if f in STRUCT_FAMILIES]
-    if structfams:
+    if structfams and lang not in _NAMED_SHAPES:
+        out.extend(structural_general(tree.root_node, src_bytes, lang, families, lo, hi))
+    elif structfams:
         for node in _walk(tree.root_node):
             ln = node.start_point[0] + 1
             if not (lo <= ln <= hi):
@@ -305,6 +456,15 @@ _ORACLE_ENV = _TT.ORACLE_ENV
 def run_oracle(cmd, cwd, timeout):
     # ts-thrash's runner: own process group, the whole tree is killed on timeout
     return _TT.run_oracle(cmd, cwd, timeout)
+
+
+# build-failure markers for languages that have no ts-thrash table
+STILLBORN = {"ruby": ("SyntaxError",)}
+
+
+def _stillborn_marks(lang):
+    """What the oracle prints when a mutant does not build."""
+    return tuple(_TT.LANG.get(lang, {}).get("stillborn_markers", STILLBORN.get(lang, ())))
 
 
 def classify_verdict(rc, out, stillborn_marks):
@@ -613,7 +773,7 @@ def ca_sweep(
         return 2
     src = open(path, "rb").read()
     tree = get_parser(lang).parse(src)
-    stillborn_marks = tuple(_TT.LANG.get(lang, {}).get("stillborn_markers", ()))
+    stillborn_marks = _stillborn_marks(lang)
     proceed, early = _control_gate(test_cmd, cwd, timeout, search)
     if not proceed:
         return early
@@ -811,7 +971,7 @@ def sweep(path, test_cmd, lang, families, lo, hi, n, timeout, cwd, search=False,
         return 2
     src = open(path, "rb").read()
     tree = get_parser(lang).parse(src)
-    stillborn_marks = tuple(_TT.LANG.get(lang, {}).get("stillborn_markers", ()))
+    stillborn_marks = _stillborn_marks(lang)
 
     proceed, early = _control_gate(test_cmd, cwd, timeout, search)
     if not proceed:
@@ -970,6 +1130,25 @@ def _selftest():
     cm = b"def j():\n    a = 1\n    # note\n    b = 2\n"
     cmc = [c for c in candidates(cm, get_parser("python").parse(cm), "python", ["reorder"], 1, 99) if "comment" in c[4]]
     check("reorder-skips-comments", len(cmc) == 0)
+
+    # the structural families reach a grammar whose containers nobody named (Ruby): the parser is
+    # asked which nodes hold statements, and every mutant re-parses
+    rb = (
+        b"class P\n  def f(a, b, k: 1)\n    return nil if a.nil?\n    x = g(a, b)\n    # note\n"
+        b"    b.each { |i| h(i); x += i }\n    x\n  end\n\n  def z\n    1\n  end\nend\n"
+    )
+    rbc = {f: candidates(rb, get_parser("ruby").parse(rb), "ruby", [f], 1, 99) for f in ("reorder", "shrink")}
+    rbl = {f: " ".join(c[4] for c in cs) for f, cs in rbc.items()}
+    check("ruby-reorder-statements", "if_modifier<->assignment" in rbl["reorder"])
+    check("ruby-reorder-arguments", "identifier<->identifier" in rbl["reorder"])
+    check("ruby-reorder-keeps-keyword-last", "keyword_parameter" not in rbl["reorder"])
+    check("ruby-reorder-skips-definitions", "method<->method" not in rbl["reorder"])
+    check("ruby-shrink-guard-clause", "del-if_modifier" in rbl["shrink"])
+    check("ruby-shrink-inside-block", "del-operator_assignment" in rbl["shrink"])
+    check("ruby-shrink-empties-a-method", any(c[2] == "" and "del-integer" in c[4] for c in rbc["shrink"]))
+    check("ruby-shrink-skips-comments", "comment" not in rbl["shrink"])
+    check("ruby-structural-parses", all(_parses_clean(rb[:c[0]] + c[2].encode() + rb[c[1]:], "ruby")
+                                        for cs in rbc.values() for c in cs))
 
     # GRAMMAR-AGNOSTIC code family: an UNTABLED language (Rust) still mutates, and every mutant
     # re-parses clean (the portable 'builds' gate). This is what lets perturb run on mewt.
@@ -1205,7 +1384,7 @@ def main():
             file=sys.stderr,
         )
     src = open(a.file, errors="replace").read()
-    lang = a.lang or _TT.detect_lang(a.file, src)
+    lang = a.lang or ("ruby" if a.file.endswith(".rb") else _TT.detect_lang(a.file, src))
     cwd = a.cwd or os.path.dirname(os.path.abspath(a.file))
     if a.ca:
         return ca_sweep(

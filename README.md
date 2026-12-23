@@ -8,8 +8,8 @@ test suite can't tell the mutated program from the original.
 
 The architecture is **language-general** — tree-sitter parses everything — but the *coverage is not
 uniform*, and this README won't pretend otherwise (see [Language support](#language-support)). Generic
-operator mutation and the structural families (`reorder`/`shrink`) work on any grammar; the `time` and
-`absence` families are Python-specific today.
+operator mutation and the structural families (`reorder`/`shrink`) need no per-language table and are
+tested on eleven languages; the `time` and `absence` families are Python-specific today.
 
 Where most mutation tools only swap operators, perturb treats the AST as a **graph** and mutates its
 *shape*, and it can perturb the **environment**, not just the code:
@@ -17,8 +17,8 @@ Where most mutation tools only swap operators, perturb treats the AST as a **gra
 | family | what it does |
 |---|---|
 | `code` | swap an operator for another of its grammatical class (`==`→`!=`, `and`→`or`, `+`→`-`, …) |
-| `reorder` | permute sibling statements / positional args (skips commutative kwargs & dict pairs) — *structural* |
-| `shrink` | delete a statement / empty a block — *structural* |
+| `reorder` | swap neighbouring statements / positional args (skips commutative kwargs & dict pairs) — *structural* |
+| `shrink` | delete a statement, down to emptying a block — *structural* |
 | `time` | freeze the clock, **type-aware** (`time.time()`→a float epoch; `datetime.utcnow()`→a datetime literal) |
 | `absence` | make an external input (`subprocess.run`, a file read) return nothing |
 
@@ -30,21 +30,34 @@ inverts the gate: with a *failing* pristine and a kernel oracle (e.g. a Lean/typ
 
 ## Language support
 
-`language-general` means the *pipeline* (parse → find sites → splice → reparse) runs on any grammar
-[`tree-sitter-language-pack`](https://github.com/Goldziher/tree-sitter-language-pack) ships. It does
-**not** mean every family is meaningful everywhere. What is actually exercised:
+`language-general` means the *pipeline* (parse → find sites → splice → reparse) can run on any grammar
+[`tree-sitter-language-pack`](https://github.com/xberg-io/tree-sitter-language-pack) ships. It does
+**not** mean every family is meaningful everywhere. What is actually tested:
 
-| Language | parse | generic `code` | rich operator table | `reorder`/`shrink` | `time`/`absence` | proof tokens | gate shipped |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|---|
-| Python | ✓ | ✓ | ✓ | ✓ | ✓ | — | reparse |
-| Lean | ✓ | ✓ | — | ✓ | — | ✓ (`.mp`/`.mpr`, `.inl`/`.inr`, …) | external (kernel via `--test`) |
-| any other grammar | ✓ | ✓ (**derived** from grammar) | — | ✓ | — | — | reparse |
+| Language | `code` | `reorder`/`shrink` | `time`/`absence` | proof tokens |
+|---|---|:---:|:---:|:---:|
+| Python | operator table | ✓ | ✓ | — |
+| Ruby | generic | ✓ (every mutant also checked with `ruby -c`) | — | — |
+| JavaScript, TypeScript | derived from the grammar | ✓ | — | — |
+| Go | operator table | ✓ | — | — |
+| Bash, Emacs Lisp | operator table | not tested | — | — |
+| Rust | generic | ✓ | — | — |
+| C, Java, PHP, Lua, Elixir | generic, not tested | ✓ | — | — |
+| Lean | generic | top level of the file only | — | ✓ (`.mp`/`.mpr`, `.inl`/`.inr`, …) |
+| any other grammar | generic, not tested | not tested | — | — |
 
-`✓` = exercised by `--selftest`. The `code` family for the last row is **not** a glyph heuristic: perturb
-*derives* the operator swaps for any language by reading the operators off its tree-sitter grammar and
-grouping them by one universal class map (logical/equality/relational/arithmetic/bitwise), so Ruby, Java,
-C, Rust, Go, … all get operator mutation with no hand-written table. Each operator thrashes to every
-sibling in its class (extensive).
+Three ways to find operators: a small **table**; **derived**, where the operators are read off the
+grammar and each thrashes to every sibling in its class; and **generic**, one set of glyph swaps
+(`==`→`!=`, `<`→`>`, `&&`→`||`, `+`→`-`, …) shared by every language without a table, limited to
+operators the grammar has.
+
+`reorder` and `shrink` know Python's and Lean's containers by name. For every other language perturb
+*asks the parser*: it writes a node's child out twice, and if the result still parses with exactly one
+more child, that node holds statements. A mutant is kept only if it re-parses and the tree changed by
+just the intended edit. In a Lisp only top-level forms are touched.
+
+A `.rb` file is recognized as Ruby; Python, Go, Bash, Emacs Lisp, JavaScript and TypeScript files are
+recognized too. Pass `--lang` for the rest.
 
 The only oracle perturb **ships** is the reparse (a malformed mutant is stillborn, not counted).
 Compile-gating, type-gating, or kernel-gating is whatever command you hand to `--test` — that is the
@@ -67,6 +80,8 @@ Needs Python 3.11 or newer. The language pack downloads grammars from its GitHub
 they are needed and caches them, so the first run needs a network connection.
 
 ## Usage
+
+(The examples use `./perturb` from a checkout; an installed copy is plain `perturb`.)
 
 ```sh
 ./perturb FILE --test 'CMD' [--families code,reorder,shrink,time,absence] [--lang LANG] [--lines LO:HI] [--n N]
@@ -116,6 +131,9 @@ non-deterministically. `tests/test_determinism.py` guards the fix.
 - [`demos/green_ai_suite`](demos/green_ai_suite) — an AI-style test suite with **100% line coverage**
   but a **0% mutation score**, next to a targeted suite (same coverage) that kills the mutants. The gap
   coverage can't see. `./demos/green_ai_suite/run.sh`.
+- [`demos/ruby_guard`](demos/ruby_guard) — a small Ruby parser whose check passes. Deleting its guard
+  clause survives, because the check never tries an empty name.
+  `./perturb demos/ruby_guard/parser.rb --test 'ruby check.rb' --families code,reorder,shrink`.
 - [`demos/self_hosting`](demos/self_hosting) — perturb mutation-testing its own engine.
   `./demos/self_hosting/run.sh`.
 - [`docs/case-study-stryker.md`](docs/case-study-stryker.md) — perturb on **Stryker** itself (the
@@ -131,7 +149,7 @@ non-deterministically. `tests/test_determinism.py` guards the fix.
 ## Design
 
 A perturbation is a byte-span splice — `(start, end, replacement, label)` — validated by re-parsing
-(a malformed mutant is stillborn, not counted). Adding a language means adding operator classes;
+(a malformed mutant is stillborn, not counted). Adding a language means, at most, adding an operator table;
 adding a *kind* of mutation means adding a family (one generator function). The honest boundary: **no
 family invents an oracle** — a survivor only means something against a real test command.
 
