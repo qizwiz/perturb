@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # perturb thrashing its OWN engine: mutate perturb_cli.py, oracle = perturb's own --selftest.
-# A survivor is a place perturb's 41-case selftest does not pin down its own behavior.
+# A survivor is a place perturb's selftest does not pin down its own behavior.
 set -euo pipefail
 cd "$(dirname "$0")/../.."   # repo root, from this script's own location
 echo "### perturb mutation-testing perturb (oracle = perturb --selftest):"

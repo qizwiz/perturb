@@ -59,9 +59,12 @@ pipx install git+https://github.com/qizwiz/perturb.git   # gives you the `pertur
 or from a checkout — `./perturb` works without installing:
 
 ```sh
-pip install tree-sitter-language-pack
 git clone https://github.com/qizwiz/perturb && cd perturb
+pip install -r requirements.txt
 ```
+
+Needs Python 3.11 or newer. The language pack downloads grammars from its GitHub releases the first time
+they are needed and caches them, so the first run needs a network connection.
 
 ## Usage
 
@@ -98,7 +101,7 @@ schema (checked in CI), so it loads in the [Stryker dashboard](https://dashboard
 
 ## It passes its own mutation test
 
-`./perturb --selftest` runs 41 discrimination cases: every family fires and compiles a valid mutant,
+`./perturb --selftest` runs its discrimination cases: every family fires and compiles a valid mutant,
 the `code` family agrees with ts-thrash, the typed time-freeze is type-correct, and the structural
 families skip equivalent (commutative) mutants.
 

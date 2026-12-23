@@ -15,7 +15,7 @@ sys.path.insert(0, REPO)
 
 import perturb_cli as P  # noqa: E402
 import ts_thrash as T  # noqa: E402
-from tree_sitter_language_pack import get_parser  # noqa: E402
+from ts_thrash import get_parser  # noqa: E402
 
 PRISTINE = "def total():\n    return 2 * 3 + 1\n"
 CHECK = "from m import total\nassert total() == 7\n"

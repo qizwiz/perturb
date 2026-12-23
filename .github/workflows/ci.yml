@@ -3,6 +3,8 @@ name: ci
 on:
   push:
   pull_request:
+  schedule:
+    - cron: "17 9 * * 1"  # weekly: an upstream release can break a new install with no commit here
 
 jobs:
   selftest:
@@ -18,8 +20,32 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install -r requirements.txt
-      - name: perturb --selftest (41 discrimination cases)
+      - name: perturb --selftest (discrimination cases)
         run: python3 perturb --selftest
+
+  fresh-install:
+    # what a new user gets: the documented install into an empty environment, then the installed
+    # command on a real file, outside the checkout
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: install into a new environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/new"
+          "$RUNNER_TEMP/new/bin/pip" install --no-cache-dir "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/new/bin/pip" list
+      - name: the installed commands work
+        working-directory: ${{ runner.temp }}
+        run: |
+          new/bin/perturb --selftest
+          new/bin/ts-thrash --selftest
 
   regression:
     runs-on: ubuntu-latest

@@ -26,8 +26,18 @@ import signal
 import subprocess
 import sys
 import time
+from functools import lru_cache
 
-from tree_sitter_language_pack import get_language as _get_language, get_parser
+from tree_sitter import Parser
+from tree_sitter_language_pack import get_language as _get_language
+
+
+@lru_cache(maxsize=None)
+def get_parser(lang):
+    """The one place perturb touches the language pack. Only `get_language` is used, because the
+    pack's own `get_parser` was removed in 2.0; the parser comes from tree-sitter itself."""
+    return Parser(_get_language(lang))
+
 
 # ---------------------------------------------------------------- language tables
 # Operator token swaps: applied when the token is the TEXT of an operator child

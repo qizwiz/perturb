@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Lean proof-repair. perturb --search inverts the gate: the pristine proof FAILS, and a surviving
 # mutant is a REPAIR the Lean KERNEL certifies. Needs Lean 4 (`lean` on PATH) + perturb's deps
-# (pip install tree-sitter-language-pack).
+# (pip install -r requirements.txt).
 set -euo pipefail
 cd "$(dirname "$0")"
 REPO="$(cd ../.. && pwd)"

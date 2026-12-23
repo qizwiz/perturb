@@ -50,10 +50,9 @@ import shlex
 import shutil
 import sys
 
-from tree_sitter_language_pack import get_parser
-
 # Reuse ts-thrash for the CODE family -- ONE source of operator classes, no second table to drift.
 import ts_thrash as _TT
+from ts_thrash import get_parser
 
 FROZEN_FLOAT = "1754400000.0"
 FROZEN_NS = "1754400000000000000"  # the same instant as an int of nanoseconds, for the *_ns clocks

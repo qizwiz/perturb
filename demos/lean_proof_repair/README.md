@@ -6,7 +6,7 @@ Lean proof with the Lean **kernel** as the oracle, and a survivor is a proof the
 
 `broken.lean` has one wrong token -- `h.mpr hp` where `h.mp hp` is needed (`Iff.mpr : (p↔q)→q→p`, but
 `hp : p` and the goal is `q`, a type mismatch). Run `./run.sh` (needs **Lean 4** on PATH +
-`pip install tree-sitter-language-pack`):
+`pip install -r requirements.txt` from the repo root):
 
 ```
 1. pristine  -> lean REJECTS (application type mismatch)

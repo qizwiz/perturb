@@ -11,7 +11,9 @@ requires-python = ">=3.11"
 license = {text = "MIT"}
 authors = [{name = "Jonathan Hill"}]
 keywords = ["mutation-testing", "tree-sitter", "fault-injection", "program-repair", "test-adequacy"]
-dependencies = ["tree-sitter-language-pack"]
+# <3: the 2.0 release of the pack removed the function perturb used and broke every new install.
+# requirements.txt repeats this line; tests/test_install.py keeps the two the same.
+dependencies = ["tree-sitter>=0.25", "tree-sitter-language-pack>=2.0,<3"]
 
 [project.urls]
 Homepage = "https://github.com/qizwiz/perturb"
