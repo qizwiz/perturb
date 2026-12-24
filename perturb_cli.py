@@ -402,6 +402,8 @@ def _parses_clean(src_bytes, lang):
     (For python the engine also has compile(); for Rust/Go/etc this is the portable gate.)
     """
     root = get_parser(lang).parse(src_bytes).root_node
+    if not root.has_error:
+        return True  # the parser's own flag: nothing below can be ERROR or MISSING, so skip the walk
     for n in _walk(root):
         if n.type == "ERROR" or n.is_missing:
             return False
