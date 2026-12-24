@@ -1,0 +1,5 @@
+# What release.py (the release kit) needs to know about this project.
+version_places = ["pyproject.toml", "ts_thrash.py", "README.md"]
+test = "python3 -m pytest tests -q"
+stranger = "./scripts/stranger-test.sh"
+after_tag = "pipx install --force git+https://github.com/qizwiz/perturb.git@v{version}"
