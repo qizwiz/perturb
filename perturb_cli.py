@@ -121,6 +121,16 @@ _REORDER_TYPES = {"block", "module", "argument_list", "expression_list", "parame
 _COMMUTES = {"keyword_argument", "pair"}  # commute -> reorder = equivalent mutant
 
 
+def _py_same_program(a, b):
+    """Two neighbours whose swap changes nothing at run time, so the mutant can only ever survive:
+    two plain function definitions (the grammar-agnostic path below has skipped these since it was
+    written; decorated ones have another node type and still swap), and anything swapped with a
+    docstring, which only stops being a docstring."""
+    if a.type == "function_definition" and b.type == "function_definition":
+        return True
+    return "docstring" in (a.type, b.type)
+
+
 def fam_reorder(node, src, lang):
     if node.type not in _REORDER_TYPES:
         return
@@ -130,6 +140,8 @@ def fam_reorder(node, src, lang):
         if a.type == "comment" or b.type == "comment":
             continue
         if a.type in _COMMUTES and b.type in _COMMUTES:
+            continue
+        if _py_same_program(a, b):
             continue
         between = src[a.end_byte:b.start_byte]
         repl = (src[b.start_byte:b.end_byte] + between + src[a.start_byte:a.end_byte]).decode("utf-8", "replace")
@@ -143,6 +155,8 @@ def fam_shrink(node, src, lang):
     # a guaranteed false survivor
     kids = [c for c in node.children if c.is_named and c.type != "comment"]
     for i, k in enumerate(kids):
+        if k.type == "docstring" and len(kids) > 1:
+            continue  # like a comment: no test notices a deleted docstring unless it reads __doc__
         if len(kids) == 1:
             if src[k.start_byte:k.end_byte] != b"pass":
                 yield (k.start_byte, k.end_byte, "pass", "shrink:del-%s" % k.type)
