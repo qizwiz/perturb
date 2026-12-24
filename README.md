@@ -55,10 +55,10 @@ perturb discount.py --test 'python3 check.py' > first.jsonl
 
 ```text
 the check passes
-perturb: the tests caught 0 of 11 changes (0% killed). 11 survived: code L2 negate-if, code L2 op:<->>=, code L2 int+1:0, code L3 int+1:0, code L4 negate-if, ...
+perturb: the tests caught 0 of 9 changes (0% killed). 9 survived: code L2 op:<->>=, code L2 int+1:0, code L3 int+1:0, code L4 op:>-><=, code L4 int+1:100, ...
 ```
 
-The check passes and covers every line, yet perturb made 11 changes and none was noticed: the check
+The check passes and covers every line, yet perturb made 9 changes and none was noticed: the check
 only asks whether the answer is a float. Make it ask for values and run again:
 
 ```sh
@@ -71,7 +71,7 @@ perturb discount.py --test 'python3 check.py' > second.jsonl
 ```
 
 ```text
-perturb: the tests caught 9 of 11 changes (82% killed). 2 survived: code L2 int+1:0, code L4 int+1:100
+perturb: the tests caught 7 of 9 changes (78% killed). 2 survived: code L2 int+1:0, code L4 int+1:100
 ```
 <!-- demo:end -->
 

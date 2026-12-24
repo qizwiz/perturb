@@ -52,6 +52,13 @@ OP_SWAPS = {
     "+": "-", "-": "+",
     "in": "not in", "is": "is not",
 }
+# A comparison and its exact opposite. `if a OP b` negated is `if a COMPLEMENT b`, so when the
+# operator swap to the complement is already a candidate, negate-if would be the same mutant twice.
+# (For floats with NaN or for sets, `not (a < b)` and `a >= b` differ; the swap is the one kept.)
+COMPLEMENT = {
+    "==": "!=", "!=": "==", "<": ">=", ">=": "<", ">": "<=", "<=": ">",
+    "===": "!==", "!==": "===", "in": "not in", "not in": "in", "is": "is not", "is not": "is",
+}
 BOOL_SWAPS = {"True": "False", "False": "True", "true": "false", "false": "true", "t": "nil"}
 
 # The ONE universal input: operator-symbol CLASSES. Which operators a language actually HAS is read
@@ -180,6 +187,7 @@ def walk(node):
 def candidates(tree, src_bytes, table: dict, lo, hi):
     """(start, end, replacement, line, op) for every single-span mutation in [lo,hi]."""
     out = []
+    twins = []  # (index in out, operator start, complement): negate-ifs that may duplicate a swap
     swaps = table.get("swaps", OP_SWAPS)
     for node in walk(tree.root_node):
         line = node.start_point[0] + 1
@@ -207,6 +215,13 @@ def candidates(tree, src_bytes, table: dict, lo, hi):
             if cond is not None:
                 ctext = src_bytes[cond.start_byte:cond.end_byte].decode("utf-8", "replace")
                 if not ctext.startswith(("not ", "!(", "! ")):
+                    # `if a == b` negated is `if a != b`, which the operator swap already makes:
+                    # note where that swap would sit, and drop this one below if it is there
+                    ops = [c for c in cond.children if not c.is_named]
+                    if len(ops) == 1 and cond.named_child_count == 2:
+                        optext = src_bytes[ops[0].start_byte:ops[0].end_byte].decode("utf-8", "replace")
+                        if optext in COMPLEMENT:
+                            twins.append((len(out), ops[0].start_byte, COMPLEMENT[optext]))
                     out.append((cond.start_byte, cond.end_byte, table["negate"](ctext), line, "negate-if"))
         # elisp call-head mutations: the operators are HEADS, not infix tokens
         if table.get("elisp_calls"):
@@ -228,6 +243,10 @@ def candidates(tree, src_bytes, table: dict, lo, hi):
                     elif ht in table["call_head_swaps"]:
                         rep = table["call_head_swaps"][ht]
                         out.append((head.start_byte, head.end_byte, rep, head.start_point[0] + 1, "head:%s->%s" % (ht, rep)))
+    # a negate-if whose twin (the swap of its one comparison to the complement) is a candidate: drop
+    swap_at = {(c[0], c[2]) for c in out if c[4].startswith("op:")}
+    doubled = {i for i, at, comp in twins if (at, comp) in swap_at}
+    out = [c for i, c in enumerate(out) if i not in doubled]
     # dedup identical spans (a token can match twice), keep first
     seen, uniq = set(), []
     for c in out:

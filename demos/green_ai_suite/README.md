@@ -12,8 +12,8 @@ Run `./run.sh`. You'll see:
 
 | suite | line coverage | perturb mutation score |
 |---|---|---|
-| `test_weak.py`   | 100% | **0 / 14 killed (0%)** |
-| `test_strong.py` | 100% | **11 / 14 killed (79%)** |
+| `test_weak.py`   | 100% | **0 / 12 killed (0%)** |
+| `test_strong.py` | 100% | **9 / 12 killed (75%)** |
 
 Same coverage, opposite mutation score. The three mutants the strong suite still leaves
 are genuine clamp-boundary equivalents (e.g. `pct < 0` → `pct < 1`, indistinguishable
