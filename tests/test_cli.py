@@ -92,3 +92,14 @@ def test_a_change_that_hangs_costs_seconds_not_minutes(tmp_path):
     hung = [e for e in events if e["event"] == "mutant" and e["secs"] >= 10]
     assert hung and all(e["verdict"] == "killed" for e in hung)
     assert time.monotonic() - t0 < 150
+
+
+def test_a_reader_that_leaves_early_does_not_cost_the_report(tmp_path):
+    (tmp_path / "m.py").write_text(SRC)
+    (tmp_path / "check.py").write_text("import m\n")
+    cmd = PERTURB + [str(tmp_path / "m.py"), "--test", "%s check.py" % sys.executable, "--report", str(tmp_path / "r.json")]
+    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    p.stderr.close()  # nobody reads the summary: writing it fails
+    p.wait(timeout=120)
+    assert json.loads((tmp_path / "r.json").read_text())["mutants"]
+    assert (tmp_path / "m.py").read_text() == SRC

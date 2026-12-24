@@ -16,7 +16,10 @@ command-line flags, the JSON events or the report format, and this file will say
 
 ### Changed
 
-- Ruby: without `--families` the default is now `code,shrink`
+- Ruby: without `--families` the default is now `code,shrink`; finding the statements makes a run on a
+  file of thousands of lines start more slowly (about 20 seconds for 2,300 lines)
+- deleting a statement leaves the comment after it in place, so those changes have new ids in the report
+  (every language without a name table)
 - Ruby: a swap that probably cannot matter (two plain assignments, two definitions) is marked
   `order-unlikely-to-matter` and listed last
 

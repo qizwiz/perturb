@@ -1426,11 +1426,12 @@ def sweep(path, test_cmd, lang, families, lo, hi, n, timeout, cwd, search=False,
             }
         )
     )
-    _say_summary(total_k, total_scored, unnoticed, search, len(cands), possible, path, src)
     if report is not None:
         _write_report(report, path, lang, test_cmd, fam_stats, total_k, total_scored, records)
     if stryker is not None:
         _write_stryker(stryker, path, lang, src, records)
+    # last: a reader that stops early (`| head -1`) must not cost the reports
+    _say_summary(total_k, total_scored, unnoticed, search, len(cands), possible, path, src)
     return 0
 
 
