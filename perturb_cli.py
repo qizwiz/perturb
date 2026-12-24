@@ -1303,7 +1303,7 @@ def _describe(path, src, cand):
 
 def _say_summary(killed, scored, survivors, search, tried=None, possible=None, path=None, src=None):
     """What a person needs, on stderr, so the JSON stream on stdout is unchanged: the score, then the
-    changes nobody noticed, the likeliest real gaps first. When --n sampled the file a last line says
+    changes nobody noticed, deletions first. When --n sampled the file a last line says
     so: 100% of 20 is not 100% of 148. `survivors` are candidates (start, end, replacement, family, label)."""
     if search:
         return

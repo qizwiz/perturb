@@ -5,13 +5,13 @@ What changed in each version, newest first. The format follows
 [Semantic Versioning](https://semver.org/). Until 1.0 a minor version (0.x) may change the
 command-line flags, the JSON events or the report format, and this file will say so.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-24
 
 ### Added
 
 - Ruby: the `code` family turns conditions round, flips `true` and `false`, adds one to plain whole numbers, and
   makes `&.` a plain `.`; `=~` and `!~` swap wherever a grammar has both
-- the end of a run lists the survivors in words, likeliest real gaps first, in place of a line of labels
+- the end of a run lists the survivors in words, deletions first, in place of a line of labels
 - a test command that fails on the unchanged file is explained on stderr, with the folder it ran in
 
 ### Changed

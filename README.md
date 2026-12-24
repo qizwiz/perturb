@@ -168,11 +168,10 @@ just the intended edit. In a Lisp only top-level forms are touched.
 **Ruby** gets a few rules of its own. A swap of two plain assignments, two definitions, two literal
 `when` clauses or two names in an `attr_reader` is tried like any other, but marked
 `order-unlikely-to-matter` and listed last: usually nobody could notice it, and in Ruby nobody can be
-sure. Changes Ruby would not parse, such as removing the only `when`, are left out. Nearly every change is
-valid Ruby (`ruby` itself accepted all 40,984 made from 260 library files); one that is not is reported as
-stillborn and left out of the score. Without
-`--families`, a Ruby file gets `code,shrink`. In a gem, add `--cwd .` so your test command runs from
-the gem's root:
+sure. Changes Ruby would not parse, such as removing the only `when`, are left out. Nearly every change
+is valid Ruby (`ruby` itself accepted all 40,984 made from 260 library files); one that is not is
+reported as stillborn and left out of the score. Without `--families`, a Ruby file gets `code,shrink`.
+In a gem, add `--cwd .` so your test command runs from the gem's root:
 
 ```sh
 perturb lib/my_gem.rb --cwd . --test 'ruby -Ilib -Itest test/test_my_gem.rb'
@@ -192,7 +191,7 @@ pipx install git+https://github.com/qizwiz/perturb.git   # gives you the `pertur
 ```
 
 A released version is installed by its tag, for example
-`pipx install git+https://github.com/qizwiz/perturb.git@v0.2.0`; [CHANGELOG.md](CHANGELOG.md) says what
+`pipx install git+https://github.com/qizwiz/perturb.git@v0.3.0`; [CHANGELOG.md](CHANGELOG.md) says what
 each one changed.
 
 Or from a checkout — `./perturb` works without installing:
