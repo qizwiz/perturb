@@ -46,7 +46,19 @@ def test_summary_names_survivors(tmp_path):
     r = _run(tmp_path, "from m import f\nf(2, 3)\n")
     done = json.loads(r.stdout.splitlines()[-1])
     assert done["killed"] == 0 and done["survivors"]
-    assert "(0% killed)" in r.stderr and done["survivors"][0] in r.stderr
+    assert "(0% killed)" in r.stderr and "m.py:2  changed  + -> -  in  return a + b" in r.stderr
+
+
+def test_survivors_are_read_deletions_first_and_the_list_is_capped(tmp_path):
+    body = "".join("    a%d = b + %d\n" % (i, i) for i in range(9))
+    (tmp_path / "m.py").write_text("def f(b):\n" + body + "    return 1\n")
+    (tmp_path / "check.py").write_text("import m\n")
+    cmd = PERTURB + [str(tmp_path / "m.py"), "--test", "%s check.py" % sys.executable]
+    cmd += ["--n", "60", "--families", "code,reorder,shrink"]
+    err = subprocess.run(cmd, capture_output=True, text=True, timeout=120).stderr.splitlines()
+    kinds = [ln.split()[1] for ln in err if ln.startswith("  ") and "m.py:" in ln]
+    assert len(kinds) == 12 and kinds[0] == "deleted" and kinds == sorted(kinds, key=["deleted", "changed", "swapped"].index)
+    assert any("more; --report FILE" in ln for ln in err)
 
 
 def test_a_sampled_run_says_it_is_a_sample(tmp_path):
@@ -59,7 +71,7 @@ def test_a_sampled_run_says_it_is_a_sample(tmp_path):
     cand, done = events[1], events[-1]
     assert cand["total"] == 3 and cand["possible"] > 3
     assert done["tried"] == 3 and done["possible"] == cand["possible"]
-    assert "This is a sample: 3 of %d possible changes were tried" % cand["possible"] in r.stderr
+    assert "this is a sample: 3 of %d possible changes were tried" % cand["possible"] in r.stderr
     full = subprocess.run(cmd + ["--n", str(cand["possible"])], capture_output=True, text=True, timeout=120)
     assert "sample" not in full.stderr
 

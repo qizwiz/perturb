@@ -5,6 +5,29 @@ What changed in each version, newest first. The format follows
 [Semantic Versioning](https://semver.org/). Until 1.0 a minor version (0.x) may change the
 command-line flags, the JSON events or the report format, and this file will say so.
 
+## [Unreleased]
+
+### Added
+
+- Ruby: the `code` family turns conditions round, flips `true` and `false`, adds one to plain whole numbers, and
+  makes `&.` a plain `.`; `=~` and `!~` swap wherever a grammar has both
+- the end of a run lists the survivors in words, likeliest real gaps first, in place of a line of labels
+- a test command that fails on the unchanged file is explained on stderr, with the folder it ran in
+
+### Changed
+
+- Ruby: without `--families` the default is now `code,shrink`
+- Ruby: a swap that probably cannot matter (two plain assignments, two definitions) is marked
+  `order-unlikely-to-matter` and listed last
+
+### Fixed
+
+- a statement above a long comment, or one that opens an unusual heredoc, was never deleted (Ruby and
+  the other languages without a name table)
+- Ruby: a caught change was thrown away as "does not build" when the library has its own `SyntaxError`
+- Ruby: text after `__END__` could be moved or run; a lone `when` or a `rescue` before `else` was removed
+- an operator on a continued line was reported at the line its expression starts on
+
 ## [0.2.0] - 2026-12-23
 
 ### Added

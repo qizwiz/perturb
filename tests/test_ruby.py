@@ -45,7 +45,7 @@ module M
       end
     rescue ArgumentError, TypeError => e
       log(e)
-      [1, 2].each { |v, w| puts "#{v} #{w}"; x += v }
+      [1, 2].each { |v, w| puts "#{v} #{w}"; x *= w; x += v }
     end
   end
 end
@@ -82,13 +82,13 @@ def test_ruby_statements_are_found_at_every_level():
     for want in ("shrink:del-if_modifier",  # `return nil if ...` is a statement despite its name
                  "shrink:del-string",  # a method's return value
                  "shrink:del-when", "shrink:del-rescue", "shrink:del-operator_assignment",
-                 "reorder:assignment<->assignment", "reorder:if_modifier<->assignment", "reorder:when<->when"):
+                 "reorder:if_modifier<->assignment", "reorder:operator_assignment<->operator_assignment"):
         assert want in labels, want
 
 
 def test_ruby_skips_what_is_equivalent_or_cannot_build():
     labels = " ".join(_labels(RUBY, "ruby"))
-    assert "method<->method" not in labels  # order of definitions
+    assert "method<->method" not in labels  # order of differently named definitions
     assert "comment" not in labels
     assert "pair<->pair" not in labels
     assert "constant<->constant" not in labels  # rescue A, B
@@ -117,7 +117,7 @@ def test_line_range_does_not_change_what_a_mutant_is():
 
 def test_operator_swap_stays_inside_the_grammar():
     ops = _labels(b"x = 1 if A === b\ny = 2 if a == b\n", "ruby", ("code",))
-    assert ops == ["op:==->!="], "Ruby has === but no !=="
+    assert [o for o in ops if o.startswith("op:")] == ["op:==->!="], "Ruby has === but no !=="
 
 
 OTHERS = {
@@ -162,6 +162,140 @@ def test_end_to_end_on_a_ruby_file(tmp_path):
 
 
 def test_ruby_syntax_error_is_stillborn():
-    out = "parser.rb:3: syntax error, unexpected `end' (SyntaxError)"
-    assert P.classify_verdict(1, out, P._stillborn_marks("ruby")) == "stillborn"
-    assert P.classify_verdict(1, "assertion failed", P._stillborn_marks("ruby")) == "killed"
+    marks = P._stillborn_marks("ruby", "lib/parser.rb")
+    for out in ("/x/parser.rb:3: syntax error, unexpected `end' (SyntaxError)",
+                "/x/parser.rb:3: syntax errors found (SyntaxError)",
+                "/x/parser.rb:9: else without rescue is useless (SyntaxError)"):
+        assert P.classify_verdict(1, out, marks) == "stillborn", out
+    # a library's own SyntaxError, raised because the test caught the change
+    for out in ("assertion failed", "[Mini::SyntaxError] exception expected, not nothing raised",
+                "parser.rb:12:in `parse': too short (Mini::SyntaxError)", "other.rb:3: syntax error, unexpected",
+                "test_parser.rb:3: syntax error, unexpected"):
+        assert P.classify_verdict(1, out, marks) == "killed", out
+
+
+def _deleted(src, label):
+    return [m for got, m, _ in _mutants(src, "ruby", ("shrink",)) if got == "shrink:del-" + label]
+
+
+def test_statement_above_a_documented_method_is_deleted_and_the_comment_stays():
+    doc = b"".join(b"  # line %d\n" % i for i in range(9))
+    src = b"class A\n  def f\n    g\n  end\n\n" + doc + b"  def h\n    1\n  end\nend\n"
+    muts = _deleted(src, "method")
+    assert len(muts) == 2
+    assert b"def f" not in muts[0] and doc.strip() in muts[0] and b"def h" in muts[0]
+
+
+@pytest.mark.parametrize("src", [
+    b"def f\n  run(<<~S)\n    a #{id} b\n  S\nend\ndef g\n  1\nend\n",  # interpolated, and the only statement
+    b"def f\n  run(<<~S, <<~T)\n    a\n  S\n    b\n  T\n  z\nend\n",  # two bodies
+])
+def test_heredocs_leave_with_their_statement(src):
+    (mut,) = [m for m in _deleted(src, "call")]
+    assert b"<<~" not in mut and b"  S\n" not in mut and b"  T\n" not in mut
+    assert P._parses_clean(mut, "ruby")
+
+
+def test_text_after_end_is_left_alone():
+    src = b"b = 1; c = 2\n__END__\nhi there\n"
+    muts = [m for _, m, _ in _mutants(src, "ruby")]
+    assert len(muts) == 3 and all(m.endswith(b"__END__\nhi there\n") for m in muts)
+
+
+def test_operator_line_is_its_own():
+    src = b"x = 1\ny = a > 1 &&\n  b > 2 ||\n  c == 3\n"
+    labels = [c[4] for _, _, c in _mutants(src, "ruby", ("code",))]
+    assert "code L3 op:||->&&" in labels and "code L4 op:==->!=" in labels
+    assert len(set(labels)) == len(labels)
+
+
+def test_failing_test_command_is_explained_on_stderr(tmp_path):
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "a.rb").write_text("x = 1\n")
+    r = subprocess.run([sys.executable, os.path.join(REPO, "perturb"), "lib/a.rb", "--test", "false"],
+                       cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 2 and "--cwd" in r.stderr and str(tmp_path / "lib") in r.stderr
+
+
+def _swaps(src):
+    return [label for label, _, _ in _mutants(src, "ruby", ("reorder",))]
+
+
+@pytest.mark.parametrize("src", [
+    "class A\n  def initialize(a, b)\n    @a = a\n    @b = b\n  end\nend\n",
+    "class A\n  attr_reader :a, :b\n  LIMIT = 3\n  def f\n    1\n  end\nend\n",
+    "module B\n  X = 1\nend\nclass C\n  def f\n    B\n  end\nend\n",
+    "P = Struct.new(:a, :b)\nLIMIT = 3\n",
+    "def f(a)\n  x = a\n  y = 2\n  nil\nend\n",
+    "case x\nwhen 1 then :a\nwhen 2, 3 then :b\nend\n",
+    "case x\nwhen 'a' then 1\nwhen \"b\" then 2\nend\n",
+])
+def test_ruby_marks_swaps_that_probably_cannot_matter(src):
+    def order(label):
+        return label not in ("reorder:identifier<->identifier", "reorder:simple_symbol<->simple_symbol",
+                             "reorder:assignment<->nil")
+    swaps = [s for s in _swaps(src.encode()) if order(s)]
+    assert swaps and all(s.endswith(P.MAYBE_HARMLESS) for s in swaps), swaps  # tried, not hidden
+
+
+# each of these was called harmless once, by a looser rule, and running both orders in ruby gives two answers
+CAN_MATTER = {
+    "ensure sees it": ("def f(w)\n  w.call\n  done = true\n  1\nensure\n  undo unless done\nend\n", "call<->assignment"),
+    "rescue sees it": ("def f(n)\n  n.open\n  step = 2\n  g(step)\nrescue E\n  step\nend\n", "call<->assignment"),
+    "next loop sees it": ("a.each do |l|\n  next if l.empty?\n  prev = l\n  1\nend\n", "if_modifier<->assignment"),
+    "the call changes it": ("def f\n  @b = 1\n  out = @b\n  clear\n  out\nend\n", "assignment<->identifier"),
+    "a lambda changes it": ("def f\n  n = 1\n  was = n\n  bump.call\n  [was, n]\nend\n", "assignment<->call"),
+    "circle needs base": ("require_relative 'base'\nrequire_relative 'circle'\n", "call<->call"),
+    "nested name": ("module G\n  X = 1\nend\nclass G::C\n  Y = 1\nend\n", "module<->class"),
+    "inherited keeps a list": ("class J < F\nend\nclass A < F\nend\n", "class<->class"),
+    "the later one wins": ("class A\n  class << self\n    attr_accessor :l\n  end\n  def self.l\n    1\n  end\nend\n", "singleton_class<->singleton_method"),
+    "1 is 1.0": ("case x\nwhen 1 then :i\nwhen 1.0 then :f\nend\n", "when<->when"),
+    "two quotes, one string": ("case x\nwhen 'a' then 1\nwhen \"a\" then 2\nend\n", "when<->when"),
+    "an interpolated string": ("case x\nwhen 'a' then 1\nwhen \"#{y}\" then 2\nend\n", "when<->when"),
+    "a class can be anything": ("case x\nwhen Integer then 1\nwhen Numeric then 2\nend\n", "when<->when"),
+    "y needs x": ("def f(a)\n  x = a\n  y = x\n  g(x, y)\nend\n", "assignment<->assignment"),
+    "same name": ("def f(a)\n  x = a\n  x = 2\n  g(x)\nend\n", "assignment<->assignment"),
+    "bare words may be calls": ("def f\n  x = g\n  y = h\n  k(x, y)\nend\n", "assignment<->assignment"),
+    "a variable only later": ("def f\n  x = g\n  y = 1\n  g = 2\n  k\nend\n", "assignment<->assignment"),
+    "the value handed back": ("def f\n  x = 1\n  y = 2\nend\n", "assignment<->assignment"),
+    "unknown class-body call": ("class A\n  register :a\n  register :b\nend\n", "call<->call"),
+    "the value before ensure": ("def f\n  @a = 1\n  @b = 2\nensure\n  g\nend\n", "assignment<->assignment"),
+    "hash shorthand": ("def f\n  s = 1\n  b = {s:}\n  g(b)\nend\n", "assignment<->assignment"),
+    "method needs the def": ("def d(x)\n  x\nend\nD = method(:d)\n", "method<->assignment"),
+    "private needs the def": ("class A\n  def self.b\n  end\n  class << self\n    private :b\n  end\nend\n", "singleton_method<->singleton_class"),
+    "one name, the later wins": ("def f\n  1\nend\ndef f\n  2\nend\n", "method<->method"),
+    "field order": ("P = Struct.new(:a, :b)\n", "simple_symbol<->simple_symbol"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(CAN_MATTER))
+def test_ruby_does_not_mark_swaps_that_can_matter(name):
+    src, label = CAN_MATTER[name]
+    assert "reorder:" + label in _swaps(src.encode()), name
+
+
+@pytest.mark.parametrize("right", ["Struct.new(:a, :b).freeze", "Struct.new", "Data.define(:a) { def b; end }", "Class.new(Z)"])
+def test_unusual_struct_lines_do_not_crash(right):
+    assert "reorder:assignment<->assignment" in _swaps(("A = %s\nB = 1\n" % right).encode())
+
+
+def test_conditions_that_touch_the_keyword_still_build():
+    for src in (b"if(x)\n  y\nend\n", b"while(x)\n  y\nend\n", b"a if(x)\n"):
+        muts = [m for label, m, _ in _mutants(src, "ruby", ("code",)) if label.startswith("negate")]
+        assert muts and all(b" !((x))" in m for m in muts), muts
+    assert _labels(b"while true\n  y\nend\n", "ruby", ("code",)) == ["bool:true"]
+
+
+def test_ruby_leaves_out_deletions_that_change_nothing_or_cannot_build():
+    src = b"begin\n  g\nrescue E\n  nil\nend\ncase x\nwhen 1 then a\nelse b\nend\n"
+    labels = _labels(src, "ruby", ("shrink",))
+    assert "shrink:del-nil" not in labels and "shrink:del-when" not in labels and "shrink:del-rescue" in labels
+
+
+def test_ruby_code_family_reaches_conditions_literals_and_nil_safety():
+    src = b"def f(x)\n  return true if x.ready?\n  x = 1 if x == 2\n  x&.go ? 10 : false\nend\n"
+    labels = _labels(src, "ruby", ("code",))
+    for want in ("negate-if", "bool:true", "bool:false", "int+1:10", "nil-safe:&.->.", "negate-conditional", "op:==->!="):
+        assert want in labels, want
+    assert labels.count("negate-if") == 1, "turning `x == 2` round is the == swap already"
+    assert _labels(b"m =~ /a/\n", "ruby", ("code",)) == ["op:=~->!~"]

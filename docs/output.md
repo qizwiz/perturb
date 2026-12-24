@@ -1,7 +1,8 @@
 # perturb output: streaming events and the JSON report
 
 perturb writes one JSON object per line to stdout as it runs (a stream you can `grep` or pipe),
-and -- with `--report FILE` -- one structured report at the end.
+and -- with `--report FILE` -- one structured report at the end. What a person reads, the score and the
+survivors in words, goes to stderr.
 
 ## Streaming events (stdout, one JSON object per line)
 

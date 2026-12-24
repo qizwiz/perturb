@@ -55,7 +55,16 @@ perturb discount.py --test 'python3 check.py' > first.jsonl
 
 ```text
 the check passes
-perturb: the tests caught 0 of 9 changes (0% killed). 9 survived: code L2 op:<->>=, code L2 int+1:0, code L3 int+1:0, code L4 op:>-><=, code L4 int+1:100, ...
+perturb: the tests caught 0 of 9 changes (0% killed). 9 survived:
+  discount.py:2  changed  < -> >=  in  if pct < 0:
+  discount.py:2  changed  0 -> 1  in  if pct < 0:
+  discount.py:3  changed  0 -> 1  in  pct = 0
+  discount.py:4  changed  > -> <=  in  if pct > 100:
+  discount.py:4  changed  100 -> 101  in  if pct > 100:
+  discount.py:5  changed  100 -> 101  in  pct = 100
+  discount.py:6  changed  1 -> 2  in  return price * (1 - pct / 100)
+  discount.py:6  changed  - -> +  in  return price * (1 - pct / 100)
+  discount.py:6  changed  100 -> 101  in  return price * (1 - pct / 100)
 ```
 
 The check passes and covers every line, yet perturb made 9 changes and none was noticed: the check
@@ -71,11 +80,13 @@ perturb discount.py --test 'python3 check.py' > second.jsonl
 ```
 
 ```text
-perturb: the tests caught 7 of 9 changes (78% killed). 2 survived: code L2 int+1:0, code L4 int+1:100
+perturb: the tests caught 7 of 9 changes (78% killed). 2 survived:
+  discount.py:2  changed  0 -> 1  in  if pct < 0:
+  discount.py:4  changed  100 -> 101  in  if pct > 100:
 ```
 <!-- demo:end -->
 
-Two are left. `code L2 int+1:0` turned `pct < 0` into `pct < 1`, and no check uses a discount between
+Two are left. The first turned `pct < 0` into `pct < 1`, and no check uses a discount between
 0 and 1 percent. That is the next test to write. Add a test, kill a survivor: that loop is the
 workflow. (This demo is run word for word by `tests/test_readme_demo.py`, so it cannot go stale.)
 
@@ -112,7 +123,7 @@ cannot overwrite it. Run it on a committed tree all the same.
 | `time` | freeze the clock, **type-aware** (`time.time()`→a float epoch; `datetime.utcnow()`→a datetime literal) |
 | `absence` | make an external input (`subprocess.run`, a file read) return nothing |
 
-The default is `code,time,absence`. Ask for the structural ones with
+The default is `code,time,absence`, and `code,shrink` for a Ruby file. Ask for the structural ones with
 `--families code,reorder,shrink`.
 
 The `code` family reuses [ts-thrash](./ts-thrash)'s operator classes (bundled here) so there is one
@@ -135,7 +146,7 @@ Python-specific today.
 | Language | `code` | `reorder`/`shrink` | `time`/`absence` | proof tokens |
 |---|---|:---:|:---:|:---:|
 | Python | operator table | ✓ | ✓ | — |
-| Ruby | generic | ✓ (every mutant also checked with `ruby -c`) | — | — |
+| Ruby | generic, plus conditions, `true`/`false`, numbers and `&.` | ✓ | — | — |
 | JavaScript, TypeScript | derived from the grammar | ✓ | — | — |
 | Go | operator table | ✓ | — | — |
 | Bash, Emacs Lisp | operator table | not tested | — | — |
@@ -153,6 +164,19 @@ operators the grammar has.
 *asks the parser*: it writes a node's child out twice, and if the result still parses with exactly one
 more child, that node holds statements. A mutant is kept only if it re-parses and the tree changed by
 just the intended edit. In a Lisp only top-level forms are touched.
+
+**Ruby** gets a few rules of its own. A swap of two plain assignments, two definitions, two literal
+`when` clauses or two names in an `attr_reader` is tried like any other, but marked
+`order-unlikely-to-matter` and listed last: usually nobody could notice it, and in Ruby nobody can be
+sure. Changes Ruby would not parse, such as removing the only `when`, are left out. Nearly every change is
+valid Ruby (`ruby` itself accepted all 40,984 made from 260 library files); one that is not is reported as
+stillborn and left out of the score. Without
+`--families`, a Ruby file gets `code,shrink`. In a gem, add `--cwd .` so your test command runs from
+the gem's root:
+
+```sh
+perturb lib/my_gem.rb --cwd . --test 'ruby -Ilib -Itest test/test_my_gem.rb'
+```
 
 A `.rb` file is recognized as Ruby; Python, Go, Bash, Emacs Lisp, JavaScript and TypeScript files are
 recognized too. Pass `--lang` for the rest.

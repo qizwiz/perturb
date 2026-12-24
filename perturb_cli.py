@@ -50,6 +50,8 @@ import re
 import shlex
 import shutil
 import sys
+from bisect import bisect_left
+from functools import partial
 
 # Reuse ts-thrash for the CODE family -- ONE source of operator classes, no second table to drift.
 import ts_thrash as _TT
@@ -178,13 +180,13 @@ STRUCT_FAMILIES = {"reorder": fam_reorder, "shrink": fam_shrink}
 _NAMED_SHAPES = {"python", "lean"}
 _LIST_COMMUTES = _COMMUTES | {
     "keyword_parameter", "keyed_element", "field_initializer", "shorthand_field_initializer",
-    "import_specifier", "export_specifier",
+    "import_specifier", "export_specifier", "keyword_pattern",
 }
 _LIST_CONTAINERS_COMMUTE = {"exceptions", "when", "use_list"}  # `rescue A, B`; `when 1, 2`; `use m::{a, b}`
 # arguments and parameters whose place is fixed by their KIND (`f(x, key: 1, &blk)`): they swap only
 # with their own kind, or the mutant does not build
 _FIXED_PLACE = re.compile(
-    r"pair$|keyword|named|hash_splat|block_argument|(optional|default|splat|rest|variadic|block)\w*_parameter"
+    r"pair$|keyword|named|hash_splat|block_argument|forward_|(optional|default|splat|rest|variadic|block)\w*_parameter"
 )
 # swapping two function DEFINITIONS changes nothing at run time -> equivalent mutant
 _DEFINITION = re.compile(r"(singleton_)?(function|method|constructor)(_definition|_declaration|_item)?$")
@@ -261,7 +263,175 @@ def _sequence_types(root, src, lang):
     return found
 
 
-def fam_reorder_general(node, src, seqs):
+# ---- RUBY: swaps that probably cannot matter -----------------------------------------------------
+# On Ruby many uncaught swaps moved two things whose order hardly ever matters, and a person reading
+# them reached the real gaps last. These rules recognise such a swap when both sides look like plain
+# assignments or definitions. They are NOT proofs, and in Ruby cannot be: `private`, `attr_reader`,
+# `inherited`, even a bare word can run a program's own code. An earlier version left these swaps out
+# and two rounds of attack kept finding real gaps it hid. So the swap is still tried, scored and
+# reported; it is marked and listed last.
+MAYBE_HARMLESS = " order-unlikely-to-matter"
+_RB_VALUE = {
+    "identifier", "instance_variable", "class_variable", "global_variable", "integer", "float", "simple_symbol",
+    "hash_key_symbol", "nil", "true", "false", "self", "array", "hash", "pair", "string", "string_content",
+    "escape_sequence", "string_array", "symbol_array", "bare_string", "bare_symbol",
+}
+_RB_NAME = {"identifier", "instance_variable", "class_variable", "global_variable", "constant"}
+_RB_DECLARES = {b"attr_reader": (b"",), b"attr_writer": (b"=",), b"attr_accessor": (b"", b"=")}
+_RB_NAME_LISTS = set(_RB_DECLARES) | {b"private", b"public", b"protected", b"module_function", b"private_constant"}
+
+
+def _txt(node, src):
+    return src[node.start_byte : node.end_byte]
+
+
+def _rb_name(node, src):
+    """`f` or `self.f`; of two definitions with one name, the later wins."""
+    return node.type, _txt(node.child_by_field_name("name"), src)
+
+
+def _rb_names(node, src):
+    return {_txt(n, src) for n in _walk(node) if n.type in _RB_NAME}
+
+
+def _rb_locals(node, src):
+    """Names bound as variables BEFORE `node` in its method. Any other bare word may be a method call."""
+    scope = node
+    while scope.parent is not None and scope.type not in ("method", "singleton_method", "class", "module", "program"):
+        scope = scope.parent
+    out = set()
+    for n in _walk(scope):
+        if n.start_byte >= node.start_byte:
+            continue
+        if n.type.endswith("_parameters") or n.type == "exception_variable":
+            out |= _rb_names(n, src)
+        elif n.type == "assignment" and n.end_byte <= node.start_byte:
+            left = n.child_by_field_name("left")
+            out |= {_txt(left, src)} if left is not None and left.type == "identifier" else set()
+    return out
+
+
+def _rb_plain(node, src, local):
+    """A value that runs no code: literals, variables, and lists or hashes of them. Not a constant, which
+    can be missing or load a file, and not `{name:}`, which reads a variable or calls a method."""
+    return all(
+        n.type in _RB_VALUE
+        and (n.type != "identifier" or _txt(n, src) in local)
+        and (n.type != "pair" or n.child_by_field_name("value") is not None)
+        for n in _walk(node)
+        if n.is_named
+    )
+
+
+def _rb_quiet(node, src):
+    """The one name `x = plain value` writes (or @x, X), else None."""
+    if node.type != "assignment":
+        return None
+    left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+    if left is None or right is None or left.type not in ("identifier", "instance_variable", "constant"):
+        return None
+    return {_txt(left, src)} if _rb_plain(right, src, _rb_locals(node, src)) else None
+
+
+def _rb_declares(node, src, inside=False):
+    """(names defined, names needed right away) for a definition that runs no other code, else None. A
+    class with a superclass does run some: the parent's `inherited`, which may keep a list in order.
+    `inside` another definition a bare `private` is fine too: the order in there stays put."""
+    if inside and node.type == "identifier" and _txt(node, src) in _RB_NAME_LISTS:
+        return set(), set()
+    if node.type in ("method", "singleton_method"):
+        obj = node.child_by_field_name("object")
+        if obj is not None and obj.type != "self":
+            return None
+        return {(b"self." if obj else b"") + _txt(node.child_by_field_name("name"), src)}, set()
+    if node.type == "assignment":
+        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+        if left is None or right is None or left.type != "constant":
+            return None
+        struct = re.fullmatch(rb"(Struct\.new|Data\.define)\((\s*:\w+\s*,?)+\)", _txt(right, src))
+        return ({_txt(left, src)}, set()) if struct or _rb_plain(right, src, set()) else None
+    if node.type == "call" and node.child_by_field_name("receiver") is None:
+        ends = _RB_DECLARES.get(_txt(node.child_by_field_name("method"), src))
+        args = node.child_by_field_name("arguments")
+        if ends and args is not None and all(c.type == "simple_symbol" for c in args.children if c.is_named):
+            return {_txt(c, src)[1:] + e for c in args.children if c.is_named for e in ends}, set()
+        return None
+    if node.type in ("class", "module", "singleton_class"):
+        name, value = node.child_by_field_name("name"), node.child_by_field_name("value")
+        if node.child_by_field_name("superclass") is not None or (value is not None and value.type != "self"):
+            return None
+        names, needs = set(), set()
+        body = node.child_by_field_name("body")
+        for c in body.children if body is not None else ():
+            if c.is_named and not c.is_extra:
+                inner = _rb_declares(c, src, inside=True)
+                if inner is None:
+                    return None
+                names |= inner[0]
+                needs |= inner[1]
+        if name is None:  # class << self
+            return {b"self." + n for n in names}, needs
+        # `class A::B` defines B and needs A; both count as touched, so nothing naming either is dropped
+        parts = _rb_names(name, src)
+        return parts, needs | (parts if name.type != "constant" else set())
+    return None
+
+
+def _rb_literals(when, src):
+    """(kind, values) of a `when` that lists only whole numbers, only symbols, or only plain strings."""
+    pats = [p for c in when.children if c.type == "pattern" for p in c.children if p.is_named]
+    kinds = {p.type for p in pats}
+    if len(kinds) != 1 or not kinds <= {"integer", "simple_symbol", "string"}:
+        return None
+    if kinds == {"integer"}:
+        return ("integer", {int(_txt(p, src)) for p in pats}) if all(re.fullmatch(rb"0|[1-9]\d{0,17}", _txt(p, src)) for p in pats) else None
+    if kinds == {"string"}:
+        if any(_txt(p, src)[:1] not in (b"'", b'"') or [n.type for n in p.children if n.is_named] != ["string_content"]
+               for p in pats):
+            return None
+        return "string", {_txt(p, src)[1:-1] for p in pats}
+    return "simple_symbol", {_txt(p, src) for p in pats}
+
+
+def _rb_same_program(container, a, b, src, listed):
+    """True when swapping neighbours `a` and `b` probably changes nothing (see MAYBE_HARMLESS)."""
+    if listed:  # names in a declaration: attr_reader :a, :b
+        call = container.parent
+        if call is None or call.type != "call" or call.child_by_field_name("receiver") is not None:
+            return False
+        return _txt(call.child_by_field_name("method"), src) in _RB_NAME_LISTS and a.type == b.type == "simple_symbol"
+    if a.type == b.type == "when":
+        x, y = _rb_literals(a, src), _rb_literals(b, src)
+        return x is not None and y is not None and x[0] == y[0] and not x[1] & y[1]
+    owner = container.parent
+    top = container.type == "program" or (owner is not None and owner.type in ("class", "module", "singleton_class"))
+    if top:
+        x, y = _rb_declares(a, src), _rb_declares(b, src)
+        if x and y and not (x[0] & y[0] or x[0] & y[1] or y[0] & x[1]):
+            return True
+    last = [c for c in container.children if c.is_named and not c.is_extra and c.type not in _RB_CLAUSES | {"empty_statement"}][-1]
+    ignored = top or (owner is not None and owner.type == "method" and _txt(owner.child_by_field_name("name"), src) == b"initialize")
+    if last == b and not ignored:  # the swap changes the value handed back
+        return False
+    x, y = _rb_quiet(a, src), _rb_quiet(b, src)
+    return bool(x and y) and not (x & _rb_names(b, src) or y & _rb_names(a, src))
+
+
+# clauses Ruby wants in one order, which the parser accepts in any
+_RB_CLAUSES = {"rescue", "else", "ensure"}
+
+
+def _rb_can_go(node, siblings):
+    """A lone `nil` is what an empty body returns anyway; the only `when`, or the only `rescue` before
+    an `else`, cannot be left out."""
+    if node.type == "nil":
+        return len(siblings) > 1
+    if node.type == "when" or (node.type == "rescue" and "else" in siblings):
+        return siblings.count(node.type) > 1
+    return True
+
+
+def fam_reorder_general(node, src, seqs, lang=None):
     units = _units(node)
     for (a, a_end, a_slot, _), (b, b_end, b_slot, toks) in zip(units, units[1:]):
         if a_slot or b_slot:
@@ -272,25 +442,76 @@ def fam_reorder_general(node, src, seqs):
             if a.type != b.type and (_FIXED_PLACE.search(a.type) or _FIXED_PLACE.search(b.type)):
                 continue
         elif node.type in seqs and all(t in (";", "\n") for t in toks):
-            if _MARKER.search(a.type) or _MARKER.search(b.type):
+            if _MARKER.search(a.type) or _MARKER.search(b.type) or b.type == "uninterpreted":
                 continue
-            if _DEFINITION.match(a.type) and _DEFINITION.match(b.type):
+            if _DEFINITION.match(a.type) and _DEFINITION.match(b.type) and not (lang == "ruby" and _rb_name(a, src) == _rb_name(b, src)):
                 continue
         else:
             continue
+        note = ""
+        if lang == "ruby":
+            if a.type != b.type and a.type in _RB_CLAUSES and b.type in _RB_CLAUSES:
+                continue
+            if _rb_same_program(node, a, b, src, toks == [","]):
+                note = MAYBE_HARMLESS
         repl = src[b.start_byte:b_end] + src[a_end:b.start_byte] + src[a.start_byte:a_end]
         if repl != src[a.start_byte:b_end]:  # f(x, x)
-            yield (a.start_byte, b_end, repl, "reorder:%s<->%s" % (a.type, b.type), 0)
+            yield (a.start_byte, b_end, repl, "reorder:%s<->%s%s" % (a.type, b.type, note), False)
 
 
-def fam_shrink_general(node, src, seqs):
+def _heredoc_ends(root):
+    """[(opener start, body end)] for a file's heredocs. The grammar hangs a body wherever the next
+    line happens to fall, often outside the statement that opened it; openers and bodies pair up in
+    the order they are written."""
+    openers, bodies = [], []
+    for n in _walk(root):
+        if n.type == "heredoc_beginning":
+            openers.append(n.start_byte)
+        elif n.type == "heredoc_body":
+            bodies.append((n.start_byte, n.end_byte))
+    if len(openers) != len(bodies):
+        return []
+    return [(o, b, e) for o, (b, e) in zip(sorted(openers), sorted(bodies))]
+
+
+def fam_shrink_general(node, src, seqs, heredocs=(), lang=None):
+    """Delete one statement: its own text, the bodies of heredocs it opens, and the blank after it.
+    A comment stays where it is. It used to go too, and the check that a deletion removed only its
+    statement then refused the edit, so a statement above a documented method was never tried."""
     if node.type not in seqs:
         return
     units = _units(node)
     for i, u in enumerate(units):
-        if _is_statement(u):
-            end = units[i + 1][0].start_byte if i + 1 < len(units) else u[1]
-            yield (u[0].start_byte, end, b"", "shrink:del-%s" % u[0].type, u[0].descendant_count)
+        if not _is_statement(u) or u[0].type == "uninterpreted":  # text after __END__
+            continue
+        if lang == "ruby" and not _rb_can_go(u[0], [v[0].type for v in units]):
+            continue
+        start, end = u[0].start_byte, u[1]
+        for opener, body, body_end in heredocs:
+            if start <= opener < u[0].end_byte and body_end > end:
+                if src[end:body].strip():
+                    break  # something else shares the line: not one contiguous edit
+                end = body_end
+        else:
+            if i + 1 < len(units):
+                rest = src[end : units[i + 1][0].start_byte]
+                semi = rest.lstrip(b" \t")[:1] == b";"
+                if semi:
+                    end += rest.index(b";") + 1
+                    rest = src[end : units[i + 1][0].start_byte]
+                if rest.lstrip().startswith(b"=begin"):  # has to stay at the start of its line
+                    rest = rest[: rest.index(b"=begin")].rstrip(b"\n")
+                end += len(rest) - len(rest.lstrip())
+            yield (start, end, b"", "shrink:del-%s" % u[0].type, True)
+
+
+def _nodes_within(node, start, end):
+    """How many tree nodes lie wholly inside [start, end)."""
+    if node.end_byte <= start or node.start_byte >= end:
+        return 0
+    if start <= node.start_byte and node.end_byte <= end:
+        return node.descendant_count
+    return sum(_nodes_within(c, start, end) for c in node.children)
 
 
 def structural_general(root, src, lang, fams, lo, hi):
@@ -301,6 +522,8 @@ def structural_general(root, src, lang, fams, lo, hi):
     if not gens:
         return
     seqs = _sequence_types(root, src, lang)
+    shrink = partial(fam_shrink_general, heredocs=_heredoc_ends(root), lang=lang)
+    gens = [(f, shrink if f == "shrink" else partial(g, lang=lang)) for f, g in gens]
     for node in _walk(root):
         for fam, gen in gens:
             for start, end, repl, label, removed in gen(node, src, seqs):
@@ -308,7 +531,8 @@ def structural_general(root, src, lang, fams, lo, hi):
                 if not lo <= line <= hi:
                     continue
                 new = get_parser(lang).parse(src[:start] + repl + src[end:]).root_node
-                lost = root.descendant_count - removed - new.descendant_count
+                gone = _nodes_within(root, start, end) if removed else 0
+                lost = root.descendant_count - gone - new.descendant_count
                 # an emptied container, its wrapper and a `;` may go with the last statement
                 if new.has_error or not 0 <= lost <= (3 if removed else 0):
                     continue
@@ -341,6 +565,39 @@ SWAP_GLYPH = {
     "*": ["/"],
     "/": ["*"],
     "%": ["*"],
+    "=~": ["!~"],
+    "!~": ["=~"],
+}
+
+
+def fam_code_ruby(node, src, lang):
+    """What ts-thrash's tables do for Python and Go, for Ruby: turn a condition round, flip true and
+    false, add one to a number; and `&.` -> `.`, which asks whether a test ever passes nil there."""
+    if lang != "ruby":
+        return
+    cond = node.child_by_field_name("condition")
+    if cond is not None and node.type in _RB_CONDITIONS and cond.type not in ("true", "false"):
+        op = _txt(cond.children[1], src).decode() if cond.type == "binary" and cond.child_count == 3 else None
+        if op is None or _TT.COMPLEMENT.get(op) not in SWAP_GLYPH.get(op, ()):  # else the swap is this change already
+            text = _txt(cond, src).decode("utf-8", "replace")
+            gap = " " if src[cond.start_byte - 1 : cond.start_byte].isalpha() else ""  # `if(x)`
+            yield (cond.start_byte, cond.end_byte, "%s!(%s)" % (gap, text), "negate-%s" % node.type.replace("_modifier", ""))
+    elif node.type in ("true", "false") and node.is_named:
+        other = "false" if node.type == "true" else "true"
+        yield (node.start_byte, node.end_byte, other, "bool:%s" % node.type)
+    elif node.type == "integer":
+        text = _txt(node, src).decode()
+        if re.fullmatch(r"0|[1-9]\d{0,17}", text):  # not 0x1f, 010 or 1_000
+            yield (node.start_byte, node.end_byte, str(int(text) + 1), "int+1:%s" % text)
+    elif node.type == "call":
+        for c in node.children:
+            if c.type == "&.":
+                yield (c.start_byte, c.end_byte, ".", "nil-safe:&.->.")
+
+
+_RB_CONDITIONS = {
+    "if", "unless", "elsif", "while", "until", "conditional",
+    "if_modifier", "unless_modifier", "while_modifier", "until_modifier",
 }
 
 
@@ -423,14 +680,13 @@ def candidates(src_bytes, tree, lang, families, lo, hi):
         for c in _TT.candidates(tree, src_bytes, table, lo, hi):
             out.append((c[0], c[1], c[2], "code", "%s L%d %s" % ("code", c[3], c[4])))
     elif "code" in families:  # untabled language -> universal glyph mutation
+        breaks = [i for i, b in enumerate(src_bytes) if b == 10]
         for node in _walk(tree.root_node):
-            ln = node.start_point[0] + 1
-            if not (lo <= ln <= hi):
-                continue
-            for start, end, repl, lab in fam_code_universal(node, src_bytes, lang):
-                out.append((start, end, repl, "code", "code L%d %s" % (ln, lab)))
-            for start, end, repl, lab in fam_lean_proof(node, src_bytes, lang):
-                out.append((start, end, repl, "code", "code L%d %s" % (ln, lab)))
+            for fam in (fam_code_universal, fam_lean_proof, fam_code_ruby):
+                for start, end, repl, lab in fam(node, src_bytes, lang):
+                    ln = bisect_left(breaks, start) + 1  # of the token: an `a &&\n b ||\n c` spans lines
+                    if lo <= ln <= hi:
+                        out.append((start, end, repl, "code", "code L%d %s" % (ln, lab)))
     envfams = [(f, FAMILIES[f]) for f in families if f in FAMILIES]
     if envfams:
         for node in _walk(tree.root_node):
@@ -475,12 +731,16 @@ def run_oracle(cmd, cwd, timeout):
 
 
 # build-failure markers for languages that have no ts-thrash table
-STILLBORN = {"ruby": ("SyntaxError",)}
+# (a `%s` is the file's name). Ruby has to be complaining about THIS file: a library with an error
+# class of its own called SyntaxError prints that word whenever a test catches a change.
+STILLBORN = {"ruby": (r"(?<![\w-])%s:\d+: [^\n]*(syntax error|\(SyntaxError\))",)}
 
 
-def _stillborn_marks(lang):
-    """What the oracle prints when a mutant does not build."""
-    return tuple(_TT.LANG.get(lang, {}).get("stillborn_markers", STILLBORN.get(lang, ())))
+def _stillborn_marks(lang, path=""):
+    """What the oracle prints when a mutant does not build: text, or a pattern for an untabled language."""
+    if lang in STILLBORN:
+        return tuple(re.compile(m % re.escape(os.path.basename(path))) for m in STILLBORN[lang])
+    return tuple(_TT.LANG.get(lang, {}).get("stillborn_markers", ()))
 
 
 def classify_verdict(rc, out, stillborn_marks):
@@ -489,7 +749,7 @@ def classify_verdict(rc, out, stillborn_marks):
     (excluded from the rate); otherwise the test failed -> killed."""
     if rc == 0:
         return "survived"
-    if any(m in out for m in stillborn_marks):
+    if any(m in out if isinstance(m, str) else m.search(out) for m in stillborn_marks):
         return "stillborn"
     return "killed"
 
@@ -783,6 +1043,12 @@ def _control_gate(test_cmd, cwd, timeout, search):
                 }
             )
         )
+        print(
+            "perturb: the test command fails on the unchanged file, so nothing was tried. It ran in %s "
+            "(--cwd changes that). Its last line: %s"
+            % (os.path.abspath(cwd), out.strip().splitlines()[-1][:160] if out.strip() else "(no output)"),
+            file=sys.stderr,
+        )
         return False, 2, limit
     print(json.dumps({"event": "control-pristine", "verdict": "pass", "secs": secs, "limit": limit}))
     return True, None, limit
@@ -806,7 +1072,7 @@ def ca_sweep(
         return 2
     src = open(path, "rb").read()
     tree = get_parser(lang).parse(src)
-    stillborn_marks = _stillborn_marks(lang)
+    stillborn_marks = _stillborn_marks(lang, path)
     proceed, early, timeout = _control_gate(test_cmd, cwd, timeout, search)
     if not proceed:
         return early
@@ -998,9 +1264,47 @@ def _write_stryker(path_out, target, lang, src, records):
     print(json.dumps({"event": "stryker-report", "path": path_out, "mutants": len(mutants)}))
 
 
-def _say_summary(killed, scored, survivors, search, tried=None, possible=None):
-    """One plain line for a person, on stderr, so the JSON stream on stdout is unchanged.
-    When --n sampled the file, a second sentence says so: 100% of 20 is not 100% of 148."""
+# the order a person reads survivors in: on three small Ruby gems read in full, all 21 unnoticed
+# deletions were real gaps, against 5 of 7 operator changes and 13 of 38 swaps. On three other files
+# the first ten read this way were barely better than in file order (23 real of 30, against 20).
+_READ_FIRST = {"shrink": 0, "code": 1, "time": 2, "absence": 2, "reorder": 4}
+SHOWN = 12
+
+
+def _one_line(text, width=60):
+    """The first line of some source, so a deleted method shows as its `def` line."""
+    lines = text.strip().splitlines() or [""]
+    first = lines[0].strip()
+    if len(first) > width:
+        return first[: width - 3] + "..."
+    return first + (" ..." if len(lines) > 1 else "")
+
+
+def _describe(path, src, cand):
+    """One survivor as a person reads it: where, and what was done."""
+    start, end, repl, fam, label = cand
+    old = src[start:end].decode("utf-8", "replace")
+    if "shrink:" in label:
+        what = "deleted  " + _one_line(old)
+    elif "reorder:" in label:
+        if "\n" in old or len(old) > 34:
+            what = "swapped  %s  with what follows it" % _one_line(old)
+        else:
+            what = "swapped  %s  ->  %s" % (old, repl)
+        if label.endswith(MAYBE_HARMLESS):
+            what += "  (the order probably does not matter)"
+    else:
+        ls = src.rfind(b"\n", 0, start) + 1
+        le = src.find(b"\n", start)
+        line = src[ls : le if le != -1 else len(src)].decode("utf-8", "replace")
+        what = "changed  %s -> %s  in  %s" % (_one_line(old, 34), _one_line(repl, 37), _one_line(line, 70))
+    return "  %s:%d  %s" % (path, src.count(b"\n", 0, start) + 1, what)
+
+
+def _say_summary(killed, scored, survivors, search, tried=None, possible=None, path=None, src=None):
+    """What a person needs, on stderr, so the JSON stream on stdout is unchanged: the score, then the
+    changes nobody noticed, the likeliest real gaps first. When --n sampled the file a last line says
+    so: 100% of 20 is not 100% of 148. `survivors` are candidates (start, end, replacement, family, label)."""
     if search:
         return
     if not scored:
@@ -1008,11 +1312,18 @@ def _say_summary(killed, scored, survivors, search, tried=None, possible=None):
         return
     line = "perturb: the tests caught %d of %d changes (%d%% killed)." % (killed, scored, round(100 * killed / scored))
     if survivors:
-        shown = ", ".join(survivors[:5]) + (", ..." if len(survivors) > 5 else "")
-        line += " %d survived: %s" % (len(survivors), shown)
-    if possible and tried and possible > tried:
-        line += " This is a sample: %d of %d possible changes were tried; --n %d tries them all." % (tried, possible, possible)
+        line += " %d survived:" % len(survivors)
     print(line, file=sys.stderr)
+    for c in sorted(survivors, key=lambda c: (c[4].endswith(MAYBE_HARMLESS), _READ_FIRST.get(c[3], 3), c[0]))[:SHOWN]:
+        print(_describe(path, src, c), file=sys.stderr)
+    if len(survivors) > SHOWN:
+        print("  and %d more; --report FILE has every one, with its diff" % (len(survivors) - SHOWN), file=sys.stderr)
+    if possible and tried and possible > tried:
+        print(
+            "perturb: this is a sample: %d of %d possible changes were tried; --n %d tries them all."
+            % (tried, possible, possible),
+            file=sys.stderr,
+        )
 
 
 def sweep(path, test_cmd, lang, families, lo, hi, n, timeout, cwd, search=False, report=None, stryker=None):
@@ -1021,7 +1332,7 @@ def sweep(path, test_cmd, lang, families, lo, hi, n, timeout, cwd, search=False,
         return 2
     src = open(path, "rb").read()
     tree = get_parser(lang).parse(src)
-    stillborn_marks = _stillborn_marks(lang)
+    stillborn_marks = _stillborn_marks(lang, path)
 
     proceed, early, timeout = _control_gate(test_cmd, cwd, timeout, search)
     if not proceed:
@@ -1048,6 +1359,7 @@ def sweep(path, test_cmd, lang, families, lo, hi, n, timeout, cwd, search=False,
 
     fam_stats: dict = {}
     survivors = []
+    unnoticed = []
     records = []
     shutil.copy(path, backup)
     try:
@@ -1058,6 +1370,7 @@ def sweep(path, test_cmd, lang, families, lo, hi, n, timeout, cwd, search=False,
             if verdict == "survived":
                 if not search:
                     survivors.append(label)
+                    unnoticed.append((start, end, repl, fam, label))
                 else:
                     # RE-VERIFY: a survivor is a CANDIDATE, not a confirmed repair. The oracle can be
                     # transiently STALE (e.g. meta-lean's shared box path); a TRUE repair survives a
@@ -1113,7 +1426,7 @@ def sweep(path, test_cmd, lang, families, lo, hi, n, timeout, cwd, search=False,
             }
         )
     )
-    _say_summary(total_k, total_scored, survivors, search, len(cands), possible)
+    _say_summary(total_k, total_scored, unnoticed, search, len(cands), possible, path, src)
     if report is not None:
         _write_report(report, path, lang, test_cmd, fam_stats, total_k, total_scored, records)
     if stryker is not None:
@@ -1346,7 +1659,7 @@ def _selftest():
     import tempfile as _tf
 
     _gd = _tf.mkdtemp(prefix="perturb-gate-")
-    with _cl.redirect_stdout(_io.StringIO()):
+    with _cl.redirect_stdout(_io.StringIO()), _cl.redirect_stderr(_io.StringIO()):
         _g1 = _control_gate("true", _gd, 5, False)
         _g2 = _control_gate("false", _gd, 5, False)
         _g3 = _control_gate("false", _gd, 5, True)
@@ -1413,10 +1726,10 @@ def main():
     )
     p.add_argument(
         "--families",
-        default="code,time,absence",
+        default=None,
         help="comma-separated kinds of change: code (swap an operator), reorder (swap neighbours), "
         "shrink (delete a statement), time (freeze the clock, Python), absence (an outside "
-        "input returns nothing, Python). Default: %(default)s",
+        "input returns nothing, Python). Default: code,time,absence; for Ruby code,shrink",
     )
     p.add_argument("--lang", default=None, help="language of FILE, when the file name does not show it")
     p.add_argument("--lines", default=None, metavar="LO:HI", help="only change lines LO to HI")
@@ -1502,7 +1815,7 @@ def main():
     lo, hi = (1, 10**9)
     if a.lines:
         lo, hi = (int(x) for x in a.lines.split(":"))
-    fams = [f for f in a.families.split(",") if f]
+    fams = [f for f in (a.families or ("code,shrink" if lang == "ruby" else "code,time,absence")).split(",") if f]
     return sweep(a.file, a.test, lang, fams, lo, hi, a.n, a.timeout, cwd, a.search, a.report, a.stryker)
 
 
