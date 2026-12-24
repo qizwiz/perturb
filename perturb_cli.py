@@ -710,13 +710,30 @@ def _masks_tree(sites, root, gens, seed_index):
         yield [node2site[nid] for nid in live if nid in node2site]
 
 
+PRISTINE_LIMIT = 1800  # the unchanged suite gets this long when --timeout is not given
+SEARCH_LIMIT = 180     # --search: a failing original says nothing about how long a passing one takes
+
+
+def _time_limit(user, pristine_secs, search):
+    """How long each changed run may take. A change can make the tests loop forever, and a fixed 180
+    seconds per hang turned a suite that takes one second into minutes of waiting. Without --timeout
+    the limit follows the suite: ten times the unchanged run, and never under ten seconds."""
+    if user is not None:
+        return user
+    if search:
+        return SEARCH_LIMIT
+    return max(10, int(pristine_secs * 10) + 1)
+
+
 def _control_gate(test_cmd, cwd, timeout, search):
     """Run the pristine control. Normal (mutation-testing) mode: the pristine MUST pass or abort
     (a failing baseline makes every 'kill' meaningless). SEARCH (proof-repair) mode INVERTS the
     premise: the pristine is EXPECTED to fail, and a surviving mutant (test PASSes) is a REPAIR;
-    an already-passing pristine means there is nothing to search. Returns (proceed, early_rc).
+    an already-passing pristine means there is nothing to search. Returns (proceed, early_rc, limit):
+    limit is the time each changed run then gets (see _time_limit).
     """
-    rc, out, secs = run_oracle(test_cmd, cwd, timeout)
+    rc, out, secs = run_oracle(test_cmd, cwd, timeout if timeout is not None else PRISTINE_LIMIT)
+    limit = _time_limit(timeout, secs, search)
     if search:
         if rc == 0:
             print(
@@ -728,7 +745,7 @@ def _control_gate(test_cmd, cwd, timeout, search):
                     }
                 )
             )
-            return False, 0
+            return False, 0, limit
         print(
             json.dumps(
                 {
@@ -739,7 +756,7 @@ def _control_gate(test_cmd, cwd, timeout, search):
                 }
             )
         )
-        return True, None
+        return True, None, limit
     if rc != 0:
         print(
             json.dumps(
@@ -750,9 +767,9 @@ def _control_gate(test_cmd, cwd, timeout, search):
                 }
             )
         )
-        return False, 2
-    print(json.dumps({"event": "control-pristine", "verdict": "pass", "secs": secs}))
-    return True, None
+        return False, 2, limit
+    print(json.dumps({"event": "control-pristine", "verdict": "pass", "secs": secs, "limit": limit}))
+    return True, None, limit
 
 
 def ca_sweep(
@@ -774,7 +791,7 @@ def ca_sweep(
     src = open(path, "rb").read()
     tree = get_parser(lang).parse(src)
     stillborn_marks = _stillborn_marks(lang)
-    proceed, early = _control_gate(test_cmd, cwd, timeout, search)
+    proceed, early, timeout = _control_gate(test_cmd, cwd, timeout, search)
     if not proceed:
         return early
 
@@ -990,7 +1007,7 @@ def sweep(path, test_cmd, lang, families, lo, hi, n, timeout, cwd, search=False,
     tree = get_parser(lang).parse(src)
     stillborn_marks = _stillborn_marks(lang)
 
-    proceed, early = _control_gate(test_cmd, cwd, timeout, search)
+    proceed, early, timeout = _control_gate(test_cmd, cwd, timeout, search)
     if not proceed:
         return early
 
@@ -1319,10 +1336,15 @@ def _selftest():
         _g3 = _control_gate("false", _gd, 5, True)
         _g4 = _control_gate("true", _gd, 5, True)
     _sh.rmtree(_gd, ignore_errors=True)
-    check("gate-normal-pass-proceeds", _g1 == (True, None))
-    check("gate-normal-fail-aborts", _g2 == (False, 2))
-    check("gate-search-fail-proceeds", _g3 == (True, None))
-    check("gate-search-pass-stops", _g4 == (False, 0))
+    check("gate-normal-pass-proceeds", _g1[:2] == (True, None))
+    check("gate-normal-fail-aborts", _g2[:2] == (False, 2))
+    check("gate-search-fail-proceeds", _g3[:2] == (True, None))
+    check("gate-search-pass-stops", _g4[:2] == (False, 0))
+    # the time limit: --timeout wins; otherwise ten times the unchanged run with a 10 s floor;
+    # --search keeps a fixed limit, because a failing original says nothing about a passing one
+    check("limit-user-wins", _g1[2] == 5 and _time_limit(7, 100.0, False) == 7)
+    check("limit-follows-the-suite", _time_limit(None, 0.2, False) == 10 and _time_limit(None, 30.0, False) == 301)
+    check("limit-search-fixed", _time_limit(None, 0.1, True) == SEARCH_LIMIT)
 
     # lean-proof family: NAMED direction tokens (.mp/.mpr etc.) the LLM gets backwards -- named
     # identifier leaves, invisible to fam_code_universal's unnamed-glyph swaps.
@@ -1389,7 +1411,12 @@ def main():
         help="try at most N changes, spread evenly over the file (default: %(default)s)",
     )
     p.add_argument(
-        "--timeout", type=int, default=180, metavar="SECS", help="give CMD this long per run (default: %(default)s)"
+        "--timeout",
+        type=int,
+        default=None,
+        metavar="SECS",
+        help="give CMD this long per run (default: ten times the unchanged run, at least 10 seconds; "
+        "180 with --search)",
     )
     p.add_argument("--cwd", default=None, help="run CMD from this directory (default: FILE's directory)")
     p.add_argument("--report", default=None, help="write a JSON mutation report to this path")

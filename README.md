@@ -87,6 +87,9 @@ workflow. (This demo is run word for word by `tests/test_readme_demo.py`, so it 
 - A label such as `code L2 op:<->>=` reads: family `code`, line 2, the operator `<` became `>=`.
 - **killed**: your command failed, so the change was noticed. **survived**: your command still
   passed. **stillborn**: the changed file does not build; it is not counted.
+- A change can make your tests loop forever. Each run gets ten times as long as the unchanged
+  suite took, and at least 10 seconds, then it is stopped and counted as killed. `--timeout SECS`
+  sets the limit yourself.
 - perturb tries at most 20 changes by default, spread over the file. When that is fewer than the
   file has, the summary says so ("This is a sample: 20 of 148 possible changes were tried") and
   names the `--n` that tries them all. A score from a sample is an estimate.

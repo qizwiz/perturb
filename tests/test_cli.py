@@ -62,3 +62,21 @@ def test_a_sampled_run_says_it_is_a_sample(tmp_path):
     assert "This is a sample: 3 of %d possible changes were tried" % cand["possible"] in r.stderr
     full = subprocess.run(cmd + ["--n", str(cand["possible"])], capture_output=True, text=True, timeout=120)
     assert "sample" not in full.stderr
+
+
+def test_a_change_that_hangs_costs_seconds_not_minutes(tmp_path):
+    # `i = i + 1` -> `i = i - 1` never ends the loop. The limit follows the suite (well under a
+    # second here, so the 10-second floor), where it used to be 180 seconds for every hang.
+    import time
+    (tmp_path / "m.py").write_text("def count(n):\n    i = 0\n    while i != n:\n        i = i + 1\n    return i\n")
+    (tmp_path / "check.py").write_text("from m import count\nassert count(3) == 3\n")
+    t0 = time.monotonic()
+    r = subprocess.run(
+        PERTURB + [str(tmp_path / "m.py"), "--test", "%s check.py" % sys.executable, "--lines", "4:4"],
+        capture_output=True, text=True, timeout=170,
+    )
+    events = [json.loads(ln) for ln in r.stdout.splitlines()]
+    assert events[0]["limit"] == 10
+    hung = [e for e in events if e["event"] == "mutant" and e["secs"] >= 10]
+    assert hung and all(e["verdict"] == "killed" for e in hung)
+    assert time.monotonic() - t0 < 150

@@ -7,7 +7,7 @@ and -- with `--report FILE` -- one structured report at the end.
 
 | event | when | key fields |
 |---|---|---|
-| `control-pristine` | before mutating | `verdict` -- the oracle must PASS on the unmutated file, else the run aborts |
+| `control-pristine` | before mutating | `verdict` -- the oracle must PASS on the unmutated file, else the run aborts; `secs`; `limit`, the seconds each mutant's run then gets (ten times `secs`, at least 10, unless `--timeout` says otherwise) |
 | `candidates` | after site discovery | `total` (how many will be tried), `possible` (how many there are; larger than `total` when `--n` sampled the file), `by_family` |
 | `mutant` | per mutant | `family`, `label`, `verdict` (`killed`/`survived`/`stillborn`), `secs` |
 | `done` | at the end | `by_family`, `killed`, `scored`, `rate`, `tried`, `possible`, `survivors` |
