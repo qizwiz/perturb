@@ -31,6 +31,10 @@ from functools import lru_cache
 from tree_sitter import Parser
 from tree_sitter_language_pack import get_language as _get_language
 
+# The one place the version is written in code. pyproject.toml repeats it; tests/test_install.py
+# keeps the two the same.
+__version__ = "0.1.0"
+
 
 @lru_cache(maxsize=None)
 def get_parser(lang):
@@ -399,8 +403,13 @@ def positive_int(text):
 def main():
     if "--selftest" in sys.argv:
         return _selftest()
-    p = argparse.ArgumentParser(prog="ts-thrash")
-    p.add_argument("file")
+    p = argparse.ArgumentParser(
+        prog="ts-thrash",
+        description="Swap operators in FILE one at a time and run CMD after each swap. A swap CMD "
+        "still passes is a place the tests do not pin down. (perturb does this and more.)",
+    )
+    p.add_argument("--version", action="version", version="ts-thrash " + __version__)
+    p.add_argument("file", help="the source file to mutate (edited in place, then restored)")
     p.add_argument("--test", required=True, help="kill oracle command (run from --cwd)")
     p.add_argument("--lang", default=None)
     p.add_argument("--lines", default=None, help="LO:HI line range (default: whole file)")

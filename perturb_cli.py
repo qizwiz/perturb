@@ -53,7 +53,7 @@ import sys
 
 # Reuse ts-thrash for the CODE family -- ONE source of operator classes, no second table to drift.
 import ts_thrash as _TT
-from ts_thrash import get_parser
+from ts_thrash import __version__, get_parser
 
 FROZEN_FLOAT = "1754400000.0"
 FROZEN_NS = "1754400000000000000"  # the same instant as an int of nanoseconds, for the *_ns clocks
@@ -965,6 +965,20 @@ def _write_stryker(path_out, target, lang, src, records):
     print(json.dumps({"event": "stryker-report", "path": path_out, "mutants": len(mutants)}))
 
 
+def _say_summary(killed, scored, survivors, search):
+    """One plain line for a person, on stderr, so the JSON stream on stdout is unchanged."""
+    if search:
+        return
+    if not scored:
+        print("perturb: no changes were tried -- nothing to score here.", file=sys.stderr)
+        return
+    line = "perturb: the tests caught %d of %d changes (%d%% killed)." % (killed, scored, round(100 * killed / scored))
+    if survivors:
+        shown = ", ".join(survivors[:5]) + (", ..." if len(survivors) > 5 else "")
+        line += " %d survived: %s" % (len(survivors), shown)
+    print(line, file=sys.stderr)
+
+
 def sweep(path, test_cmd, lang, families, lo, hi, n, timeout, cwd, search=False, report=None, stryker=None):
     backup = path + ".perturb-orig"
     if _TT.stale_backup(backup):
@@ -1059,6 +1073,7 @@ def sweep(path, test_cmd, lang, families, lo, hi, n, timeout, cwd, search=False,
             }
         )
     )
+    _say_summary(total_k, total_scored, survivors, search)
     if report is not None:
         _write_report(report, path, lang, test_cmd, fam_stats, total_k, total_scored, records)
     if stryker is not None:
@@ -1331,15 +1346,45 @@ def _selftest():
 def main():
     if "--selftest" in sys.argv:
         return _selftest()
-    p = argparse.ArgumentParser(prog="perturb")
-    p.add_argument("file")
-    p.add_argument("--test", required=True)
-    p.add_argument("--families", default="code,time,absence")
-    p.add_argument("--lang", default=None)
-    p.add_argument("--lines", default=None)
-    p.add_argument("--n", type=_TT.positive_int, default=20)
-    p.add_argument("--timeout", type=int, default=180)
-    p.add_argument("--cwd", default=None)
+    p = argparse.ArgumentParser(
+        prog="perturb",
+        description="Make small changes to FILE, one at a time, and run your test command after each. "
+        "A change the tests still pass (a survivor) is a place they do not pin the code down.",
+        epilog="example:  perturb discount.py --test 'python3 check.py'\n"
+        "self-check: perturb --selftest\n"
+        "FILE is edited in place while perturb runs and put back afterwards (a copy is kept in "
+        "FILE.perturb-orig until then).\n"
+        "Output is one JSON object per line on stdout; a one-line summary goes to stderr.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("--version", action="version", version="perturb " + __version__)
+    p.add_argument("file", help="the source file to change (edited in place, then restored)")
+    p.add_argument(
+        "--test",
+        required=True,
+        metavar="CMD",
+        help="shell command that exits non-zero when it notices a change (your test suite). "
+        "It must pass on the unbroken file. No pipes: a pipe hides the exit status",
+    )
+    p.add_argument(
+        "--families",
+        default="code,time,absence",
+        help="comma-separated kinds of change: code (swap an operator), reorder (swap neighbours), "
+        "shrink (delete a statement), time (freeze the clock, Python), absence (an outside "
+        "input returns nothing, Python). Default: %(default)s",
+    )
+    p.add_argument("--lang", default=None, help="language of FILE, when the file name does not show it")
+    p.add_argument("--lines", default=None, metavar="LO:HI", help="only change lines LO to HI")
+    p.add_argument(
+        "--n",
+        type=_TT.positive_int,
+        default=20,
+        help="try at most N changes, spread evenly over the file (default: %(default)s)",
+    )
+    p.add_argument(
+        "--timeout", type=int, default=180, metavar="SECS", help="give CMD this long per run (default: %(default)s)"
+    )
+    p.add_argument("--cwd", default=None, help="run CMD from this directory (default: FILE's directory)")
     p.add_argument("--report", default=None, help="write a JSON mutation report to this path")
     p.add_argument("--stryker", default=None, help="write a Stryker-schema report to this path")
     p.add_argument(
@@ -1365,8 +1410,12 @@ def main():
         default=30,
         help="elementary rule for --ca-lattice tape (default 30)",
     )
-    p.add_argument("--generations", type=int, default=10)
-    p.add_argument("--seed-index", type=int, default=None)
+    p.add_argument(
+        "--generations", type=int, default=10, help="with --ca: how many steps to run the automaton (default: %(default)s)"
+    )
+    p.add_argument(
+        "--seed-index", type=int, default=None, help="with --ca: which site starts live (default: the middle one)"
+    )
     p.add_argument(
         "--search",
         action="store_true",
