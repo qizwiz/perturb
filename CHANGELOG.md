@@ -5,7 +5,7 @@ What changed in each version, newest first. The format follows
 [Semantic Versioning](https://semver.org/). Until 1.0 a minor version (0.x) may change the
 command-line flags, the JSON events or the report format, and this file will say so.
 
-## [0.1.0] - unreleased
+## [0.1.0] - 2026-12-23
 
 The first tagged version. Everything before it lived on `main` without a version.
 
