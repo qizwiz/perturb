@@ -26,3 +26,14 @@ def test_only_one_function_of_the_pack_is_used():
     used = [ln.strip() for f in ("perturb_cli.py", "ts_thrash.py") for ln in _read(f).splitlines()
             if "import" in ln and "tree_sitter_language_pack" in ln]
     assert used == ["from tree_sitter_language_pack import get_language as _get_language"]
+
+
+def test_the_version_in_code_matches_pyproject():
+    declared = tomllib.loads(_read("pyproject.toml"))["project"]["version"]
+    (line,) = [ln for ln in _read("ts_thrash.py").splitlines() if ln.startswith("__version__")]
+    assert line == '__version__ = "%s"' % declared
+
+
+def test_the_changelog_has_an_entry_for_this_version():
+    declared = tomllib.loads(_read("pyproject.toml"))["project"]["version"]
+    assert ("## [%s]" % declared) in _read("CHANGELOG.md")

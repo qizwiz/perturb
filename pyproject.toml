@@ -1,22 +1,42 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]  # 77: the plain `license = "MIT"` form below
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "perturb"
 version = "0.1.0"
-description = "A program-perturbation kernel: tree-sitter code/structural/environment mutation delegated to an external oracle, with higher-order search and proof repair."
+description = "Mutation testing on tree-sitter: change code, structure or environment one step at a time and let your own test command judge. Also runs backwards as proof/program repair."
 readme = "README.md"
 requires-python = ">=3.11"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{name = "Jonathan Hill"}]
 keywords = ["mutation-testing", "tree-sitter", "fault-injection", "program-repair", "test-adequacy"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Testing",
+    "Topic :: Software Development :: Quality Assurance",
+]
 # <3: the 2.0 release of the pack removed the function perturb used and broke every new install.
 # requirements.txt repeats this line; tests/test_install.py keeps the two the same.
 dependencies = ["tree-sitter>=0.25", "tree-sitter-language-pack>=2.0,<3"]
 
+[project.optional-dependencies]
+# what the test suite needs on top of perturb itself
+test = ["pytest", "jsonschema"]
+
 [project.urls]
 Homepage = "https://github.com/qizwiz/perturb"
+Changelog = "https://github.com/qizwiz/perturb/blob/main/CHANGELOG.md"
+Issues = "https://github.com/qizwiz/perturb/issues"
 
 [project.scripts]
 perturb = "perturb_cli:main"

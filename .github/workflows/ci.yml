@@ -53,6 +53,22 @@ jobs:
           new/bin/perturb parser.rb --test 'ruby check.rb' --families code,reorder,shrink --n 99 | tee out.jsonl
           grep '"event": "done"' out.jsonl | grep '"reorder"' | grep '"shrink"'
 
+  stranger:
+    # the release gate (RELEASING.md): build the packages, install the wheel into an empty environment
+    # with no cached grammars, run the README's demo word for word, then the test suite from the
+    # unpacked source archive
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: ./scripts/stranger-test.sh
+
   regression:
     runs-on: ubuntu-latest
     steps:
@@ -61,7 +77,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: install perturb + pytest
-        run: pip install . pytest jsonschema
+        run: pip install '.[test]'
       - name: determinism guard (.pyc-staleness regression)
         run: python3 -m pytest tests/ -q
       - name: self-hosting mutation test (informational artifact)

@@ -1,0 +1,9 @@
+# The source archive holds everything the tests and the README need, so `pytest` passes from an
+# unpacked archive with no checkout (scripts/stranger-test.sh proves it).
+include requirements.txt CHANGELOG.md RELEASING.md
+include perturb ts-thrash
+recursive-include tests *.py *.json
+recursive-include demos *
+recursive-include docs *.md
+recursive-include scripts *.sh
+global-exclude __pycache__ *.pyc
