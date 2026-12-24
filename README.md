@@ -168,7 +168,7 @@ pipx install git+https://github.com/qizwiz/perturb.git   # gives you the `pertur
 ```
 
 A released version is installed by its tag, for example
-`pipx install git+https://github.com/qizwiz/perturb.git@v0.1.0`; [CHANGELOG.md](CHANGELOG.md) says what
+`pipx install git+https://github.com/qizwiz/perturb.git@v0.2.0`; [CHANGELOG.md](CHANGELOG.md) says what
 each one changed.
 
 Or from a checkout — `./perturb` works without installing:

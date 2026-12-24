@@ -5,6 +5,26 @@ What changed in each version, newest first. The format follows
 [Semantic Versioning](https://semver.org/). Until 1.0 a minor version (0.x) may change the
 command-line flags, the JSON events or the report format, and this file will say so.
 
+## [0.2.0] - 2026-12-23
+
+### Added
+
+- oracle: the time limit follows the suite instead of a fixed 180 seconds
+- report: a sampled run says it is a sample
+
+### Fixed
+
+- structural: Python no longer swaps two plain functions or touches a docstring
+- code: do not negate a lone comparison the operator swap already negates
+
+### Changed
+
+- structural: ask the parser whether a mutant has errors before walking its tree
+
+### Docs, tests and build
+
+- tell the release kit where the version lives
+
 ## [0.1.0] - 2026-12-23
 
 The first tagged version. Everything before it lived on `main` without a version.
