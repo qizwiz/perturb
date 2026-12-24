@@ -965,8 +965,9 @@ def _write_stryker(path_out, target, lang, src, records):
     print(json.dumps({"event": "stryker-report", "path": path_out, "mutants": len(mutants)}))
 
 
-def _say_summary(killed, scored, survivors, search):
-    """One plain line for a person, on stderr, so the JSON stream on stdout is unchanged."""
+def _say_summary(killed, scored, survivors, search, tried=None, possible=None):
+    """One plain line for a person, on stderr, so the JSON stream on stdout is unchanged.
+    When --n sampled the file, a second sentence says so: 100% of 20 is not 100% of 148."""
     if search:
         return
     if not scored:
@@ -976,6 +977,8 @@ def _say_summary(killed, scored, survivors, search):
     if survivors:
         shown = ", ".join(survivors[:5]) + (", ..." if len(survivors) > 5 else "")
         line += " %d survived: %s" % (len(survivors), shown)
+    if possible and tried and possible > tried:
+        line += " This is a sample: %d of %d possible changes were tried; --n %d tries them all." % (tried, possible, possible)
     print(line, file=sys.stderr)
 
 
@@ -992,6 +995,7 @@ def sweep(path, test_cmd, lang, families, lo, hi, n, timeout, cwd, search=False,
         return early
 
     cands = candidates(src, tree, lang, families, lo, hi)
+    possible = len(cands)  # before sampling: a score from 20 of 148 changes must say so
     if len(cands) > n:
         stride = len(cands) / n
         cands = [cands[int(i * stride)] for i in range(n)]
@@ -1000,6 +1004,7 @@ def sweep(path, test_cmd, lang, families, lo, hi, n, timeout, cwd, search=False,
             {
                 "event": "candidates",
                 "total": len(cands),
+                "possible": possible,
                 "by_family": {
                     f: sum(1 for c in cands if c[3] == f)
                     for f in sorted({c[3] for c in cands})
@@ -1069,11 +1074,13 @@ def sweep(path, test_cmd, lang, families, lo, hi, n, timeout, cwd, search=False,
                 "killed": total_k,
                 "scored": total_scored,
                 "rate": round(100 * total_k / total_scored) if total_scored else None,
+                "tried": len(cands),
+                "possible": possible,
                 "survivors": survivors,
             }
         )
     )
-    _say_summary(total_k, total_scored, survivors, search)
+    _say_summary(total_k, total_scored, survivors, search, len(cands), possible)
     if report is not None:
         _write_report(report, path, lang, test_cmd, fam_stats, total_k, total_scored, records)
     if stryker is not None:

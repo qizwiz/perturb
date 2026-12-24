@@ -47,3 +47,18 @@ def test_summary_names_survivors(tmp_path):
     done = json.loads(r.stdout.splitlines()[-1])
     assert done["killed"] == 0 and done["survivors"]
     assert "(0% killed)" in r.stderr and done["survivors"][0] in r.stderr
+
+
+def test_a_sampled_run_says_it_is_a_sample(tmp_path):
+    # twelve operators, --n 3: the score covers a quarter of the file and has to say so
+    (tmp_path / "m.py").write_text("def f(a, b):\n" + "".join("    a = a + b\n" for _ in range(12)) + "    return a\n")
+    (tmp_path / "check.py").write_text("from m import f\nassert f(1, 1) == 13\n")
+    cmd = PERTURB + [str(tmp_path / "m.py"), "--test", "%s check.py" % sys.executable]
+    r = subprocess.run(cmd + ["--n", "3"], capture_output=True, text=True, timeout=120)
+    events = [json.loads(ln) for ln in r.stdout.splitlines()]
+    cand, done = events[1], events[-1]
+    assert cand["total"] == 3 and cand["possible"] > 3
+    assert done["tried"] == 3 and done["possible"] == cand["possible"]
+    assert "This is a sample: 3 of %d possible changes were tried" % cand["possible"] in r.stderr
+    full = subprocess.run(cmd + ["--n", str(cand["possible"])], capture_output=True, text=True, timeout=120)
+    assert "sample" not in full.stderr
